@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nader-ai-telegram-agent",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-03-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "telegram_agent_db",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "vars": {
+    "DEFAULT_MODEL": "openrouter/free",
+    "FREE_DAILY_LIMIT": "15",
+    "FREE_IMAGE_LIMIT": "3"
+  }
+}
