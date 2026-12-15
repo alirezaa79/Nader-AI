@@ -1,9 +1,15 @@
+import { renderAdminPanelHtml } from './adminPanel';
 import {
+  createAdminSessionToken,
   createPanelToken,
   decryptSecret,
   encryptSecret,
+  hashPassword,
   maskApiKey,
+  timingSafeEqual,
+  verifyAdminSessionToken,
   verifyPanelToken,
+  verifyPassword,
   verifyTelegramInitData,
 } from './crypto';
 import {
@@ -11,16 +17,25 @@ import {
   clearAllMemories,
   clearMessages,
   clearUserKey,
+  deleteDynamicSetting,
   deleteMemory,
+  deleteMemoryById,
   deleteWebApp,
+  deleteWebAppById,
+  ensureCoreTables,
   getAdminStats,
+  getAllDynamicSettings,
   getDynamicSetting,
   getOrCreateUser,
   getRecentMessages,
   getWebApp,
   incrementDailyCount,
+  listAllApps,
+  listAllMemories,
+  listAllUsers,
   listMemories,
   listUserApps,
+  resetUserDailyCount,
   saveUserEncryptedKey,
   setDynamicSetting,
   setUserBanned,
@@ -73,6 +88,68 @@ async function resolveFreeLimit(env: Env): Promise<number> {
   const dynamic = await getDynamicSetting(env.DB, 'FREE_DAILY_LIMIT');
   if (dynamic && Number(dynamic) > 0) return Number(dynamic);
   return Number(env.FREE_DAILY_LIMIT || '15');
+}
+
+function getMasterSecret(env: Env, settings: Record<string, string>): string {
+  return (
+    (env.ADMIN_PASSWORD || '').trim() ||
+    (settings['__ADMIN_PASS_HASH'] || '').trim() ||
+    (env.ENCRYPTION_SECRET || '').trim()
+  );
+}
+
+async function decryptDynamicSecret(
+  cipherText: string | undefined,
+  env: Env,
+  settings: Record<string, string>
+): Promise<string> {
+  if (!cipherText) return '';
+  const candidates = Array.from(
+    new Set(
+      [
+        getMasterSecret(env, settings),
+        (settings['__ADMIN_PASS_HASH'] || '').trim(),
+        (env.ENCRYPTION_SECRET || '').trim(),
+      ].filter(Boolean)
+    )
+  );
+  for (const candidate of candidates) {
+    try {
+      return await decryptSecret(cipherText, candidate);
+    } catch {
+      // Try next key candidate
+    }
+  }
+  return '';
+}
+
+async function resolveRuntimeEnv(env: Env): Promise<Env> {
+  if (!env.DB) return env;
+  const settings = await getAllDynamicSettings(env.DB);
+  const [botToken, botSecret, encSecret, defaultKey, tavilyKey] = await Promise.all([
+    decryptDynamicSecret(settings['SEC_BOT_TOKEN'], env, settings),
+    decryptDynamicSecret(settings['SEC_BOT_SECRET'], env, settings),
+    decryptDynamicSecret(settings['SEC_ENCRYPTION_SECRET'], env, settings),
+    decryptDynamicSecret(settings['SEC_DEFAULT_OPENROUTER_KEY'], env, settings),
+    decryptDynamicSecret(settings['SEC_TAVILY_API_KEY'], env, settings),
+  ]);
+
+  const disableEnvDefaultKey = settings['DISABLE_ENV_DEFAULT_KEY'] === '1';
+
+  return {
+    ...env,
+    BOT_TOKEN: (botToken || env.BOT_TOKEN || '').trim(),
+    BOT_SECRET: (botSecret || env.BOT_SECRET || '').trim(),
+    ENCRYPTION_SECRET: (encSecret || env.ENCRYPTION_SECRET || getMasterSecret(env, settings) || '').trim(),
+    DEFAULT_OPENROUTER_KEY: (
+      defaultKey || (disableEnvDefaultKey ? '' : env.DEFAULT_OPENROUTER_KEY || '')
+    ).trim(),
+    TAVILY_API_KEY: (tavilyKey || env.TAVILY_API_KEY || '').trim(),
+    ADMIN_ID: (settings['ADMIN_ID'] || env.ADMIN_ID || '').trim(),
+    DEFAULT_MODEL: (settings['DEFAULT_MODEL'] || env.DEFAULT_MODEL || '').trim(),
+    FREE_DAILY_LIMIT: (settings['FREE_DAILY_LIMIT'] || env.FREE_DAILY_LIMIT || '15').trim(),
+    FREE_IMAGE_LIMIT: (settings['FREE_IMAGE_LIMIT'] || env.FREE_IMAGE_LIMIT || '3').trim(),
+  };
 }
 
 async function handleCommand(
@@ -654,6 +731,293 @@ async function handleApiRequest(request: Request, url: URL, env: Env): Promise<R
   }
 }
 
+function noStoreJson(data: unknown, status = 200): Response {
+  return Response.json(data, {
+    status,
+    headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },
+  });
+}
+
+async function handleWebAdminApi(
+  request: Request,
+  url: URL,
+  env: Env,
+  workerOrigin: string
+): Promise<Response> {
+  try {
+    if (!env.DB) {
+      return noStoreJson(
+        { error: 'دیتابیس D1 با نام DB به این ورکر متصل نیست. در تنظیمات کلادفلر بخش Bindings را بررسی کنید.' },
+        500
+      );
+    }
+
+    await ensureCoreTables(env.DB);
+    const settings = await getAllDynamicSettings(env.DB);
+    const envPassword = (env.ADMIN_PASSWORD || '').trim();
+    const storedPassHash = (settings['__ADMIN_PASS_HASH'] || '').trim();
+    const sessionSecret = envPassword || storedPassHash;
+
+    if (url.pathname === '/api/web-admin/status' && request.method === 'GET') {
+      return noStoreJson({
+        needsSetup: !envPassword && !storedPassHash,
+        envPasswordActive: Boolean(envPassword),
+      });
+    }
+
+    if (url.pathname === '/api/web-admin/setup' && request.method === 'POST') {
+      if (envPassword || storedPassHash) {
+        return noStoreJson({ error: 'رمز عبور مدیریت قبلاً تنظیم شده است.' }, 403);
+      }
+      const body = (await request.json().catch(() => ({}))) as { password?: string };
+      const password = typeof body.password === 'string' ? body.password.trim() : '';
+      if (password.length < 6 || password.length > 128) {
+        return noStoreJson({ error: 'رمز عبور باید بین ۶ تا ۱۲۸ کاراکتر باشد.' }, 400);
+      }
+      const hashed = await hashPassword(password);
+      await setDynamicSetting(env.DB, '__ADMIN_PASS_HASH', hashed);
+      const token = await createAdminSessionToken(hashed);
+      return noStoreJson({ token });
+    }
+
+    if (url.pathname === '/api/web-admin/login' && request.method === 'POST') {
+      if (!sessionSecret) {
+        return noStoreJson({ error: 'ابتدا باید رمز عبور اولیه مدیریت را تنظیم کنید.' }, 400);
+      }
+      const body = (await request.json().catch(() => ({}))) as { password?: string };
+      const password = typeof body.password === 'string' ? body.password.trim() : '';
+      if (!password) {
+        return noStoreJson({ error: 'لطفاً رمز عبور را وارد کنید.' }, 400);
+      }
+      const ok = envPassword
+        ? timingSafeEqual(password, envPassword)
+        : await verifyPassword(password, storedPassHash);
+      if (!ok) {
+        return noStoreJson({ error: 'رمز عبور اشتباه است.' }, 401);
+      }
+      const token = await createAdminSessionToken(sessionSecret);
+      return noStoreJson({ token });
+    }
+
+    const authHeader = request.headers.get('Authorization') || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const isAuthenticated = sessionSecret
+      ? await verifyAdminSessionToken(bearerToken, sessionSecret)
+      : false;
+    if (!isAuthenticated) {
+      return noStoreJson({ error: 'نشست مدیریت منقضی یا نامعتبر است. لطفاً دوباره وارد شوید.' }, 401);
+    }
+
+    if (url.pathname === '/api/web-admin/config' && request.method === 'GET') {
+      const runtimeEnv = await resolveRuntimeEnv(env);
+      return noStoreJson({
+        secrets: {
+          BOT_TOKEN: runtimeEnv.BOT_TOKEN ? maskApiKey(runtimeEnv.BOT_TOKEN) : '',
+          BOT_SECRET: runtimeEnv.BOT_SECRET ? maskApiKey(runtimeEnv.BOT_SECRET) : '',
+          ENCRYPTION_SECRET: runtimeEnv.ENCRYPTION_SECRET ? 'تنظیم شده (رمزنگاری فعال)' : '',
+          DEFAULT_OPENROUTER_KEY: runtimeEnv.DEFAULT_OPENROUTER_KEY
+            ? maskApiKey(runtimeEnv.DEFAULT_OPENROUTER_KEY)
+            : '',
+          TAVILY_API_KEY: runtimeEnv.TAVILY_API_KEY ? maskApiKey(runtimeEnv.TAVILY_API_KEY) : '',
+        },
+        values: {
+          ADMIN_ID: runtimeEnv.ADMIN_ID || '',
+          DEFAULT_MODEL: runtimeEnv.DEFAULT_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+          FREE_DAILY_LIMIT: Number(runtimeEnv.FREE_DAILY_LIMIT || '15') || 15,
+          FREE_IMAGE_LIMIT: Number(runtimeEnv.FREE_IMAGE_LIMIT || '3') || 3,
+        },
+      });
+    }
+
+    if (url.pathname === '/api/web-admin/config' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        BOT_TOKEN?: string;
+        BOT_SECRET?: string;
+        ENCRYPTION_SECRET?: string;
+        DEFAULT_OPENROUTER_KEY?: string;
+        TAVILY_API_KEY?: string;
+        ADMIN_ID?: string;
+        DEFAULT_MODEL?: string;
+        FREE_DAILY_LIMIT?: string | number;
+        FREE_IMAGE_LIMIT?: string | number;
+        CLEAR_DEFAULT_OPENROUTER_KEY?: boolean;
+      };
+
+      const masterKey = getMasterSecret(env, settings);
+      if (!masterKey) {
+        return noStoreJson({ error: 'کلید رمزنگاری سرور یافت نشد.' }, 500);
+      }
+
+      if (body.CLEAR_DEFAULT_OPENROUTER_KEY === true) {
+        await deleteDynamicSetting(env.DB, 'SEC_DEFAULT_OPENROUTER_KEY');
+        await setDynamicSetting(env.DB, 'DISABLE_ENV_DEFAULT_KEY', '1');
+        return noStoreJson({ ok: true });
+      }
+
+      const secretKeys: Array<
+        'BOT_TOKEN' | 'BOT_SECRET' | 'ENCRYPTION_SECRET' | 'DEFAULT_OPENROUTER_KEY' | 'TAVILY_API_KEY'
+      > = ['BOT_TOKEN', 'BOT_SECRET', 'ENCRYPTION_SECRET', 'DEFAULT_OPENROUTER_KEY', 'TAVILY_API_KEY'];
+
+      for (const keyName of secretKeys) {
+        const rawVal = typeof body[keyName] === 'string' ? body[keyName]!.trim() : '';
+        if (rawVal) {
+          const encrypted = await encryptSecret(rawVal, masterKey);
+          await setDynamicSetting(env.DB, `SEC_${keyName}`, encrypted);
+          if (keyName === 'DEFAULT_OPENROUTER_KEY') {
+            await deleteDynamicSetting(env.DB, 'DISABLE_ENV_DEFAULT_KEY');
+          }
+        }
+      }
+
+      if (typeof body.ADMIN_ID === 'string') {
+        const cleanAdmin = body.ADMIN_ID.trim();
+        if (cleanAdmin) {
+          if (!/^\d+$/.test(cleanAdmin)) {
+            return noStoreJson({ error: 'آیدی عددی ادمین (ADMIN_ID) باید فقط شامل اعداد باشد.' }, 400);
+          }
+          await setDynamicSetting(env.DB, 'ADMIN_ID', cleanAdmin);
+        } else {
+          await deleteDynamicSetting(env.DB, 'ADMIN_ID');
+        }
+      }
+
+      if (typeof body.DEFAULT_MODEL === 'string') {
+        const cleanModel = body.DEFAULT_MODEL.trim();
+        if (cleanModel) {
+          await setDynamicSetting(env.DB, 'DEFAULT_MODEL', cleanModel);
+        } else {
+          await deleteDynamicSetting(env.DB, 'DEFAULT_MODEL');
+        }
+      }
+
+      if (body.FREE_DAILY_LIMIT !== undefined && String(body.FREE_DAILY_LIMIT).trim() !== '') {
+        const limit = Number(body.FREE_DAILY_LIMIT);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 5000) {
+          return noStoreJson({ error: 'مقدار FREE_DAILY_LIMIT باید عددی بین ۱ تا ۵۰۰۰ باشد.' }, 400);
+        }
+        await setDynamicSetting(env.DB, 'FREE_DAILY_LIMIT', String(limit));
+      }
+
+      if (body.FREE_IMAGE_LIMIT !== undefined && String(body.FREE_IMAGE_LIMIT).trim() !== '') {
+        const imgLimit = Number(body.FREE_IMAGE_LIMIT);
+        if (!Number.isInteger(imgLimit) || imgLimit < 1 || imgLimit > 500) {
+          return noStoreJson({ error: 'مقدار FREE_IMAGE_LIMIT باید عددی بین ۱ تا ۵۰۰ باشد.' }, 400);
+        }
+        await setDynamicSetting(env.DB, 'FREE_IMAGE_LIMIT', String(imgLimit));
+      }
+
+      return noStoreJson({ ok: true });
+    }
+
+    if (url.pathname === '/api/web-admin/set-webhook' && request.method === 'POST') {
+      const runtimeEnv = await resolveRuntimeEnv(env);
+      if (!runtimeEnv.BOT_TOKEN) {
+        return noStoreJson({ error: 'ابتدا BOT_TOKEN را وارد و ذخیره کنید.' }, 400);
+      }
+
+      const payload: Record<string, string> = { url: workerOrigin };
+      if (runtimeEnv.BOT_SECRET) {
+        payload.secret_token = runtimeEnv.BOT_SECRET;
+      }
+
+      const tgRes = await fetch(`https://api.telegram.org/bot${runtimeEnv.BOT_TOKEN}/setWebhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const raw = await tgRes.text();
+      let parsed: { ok?: boolean; description?: string } = {};
+      try {
+        parsed = raw ? (JSON.parse(raw) as { ok?: boolean; description?: string }) : {};
+      } catch {
+        return noStoreJson({ error: `پاسخ غیرمنتظره از تلگرام (کد ${tgRes.status})` }, 502);
+      }
+
+      if (!tgRes.ok || !parsed.ok) {
+        return noStoreJson(
+          { error: parsed.description || `خطا در تنظیم وب‌هوک تلگرام (کد ${tgRes.status})` },
+          400
+        );
+      }
+
+      return noStoreJson({
+        ok: true,
+        webhook_url: workerOrigin,
+        secret_protected: Boolean(runtimeEnv.BOT_SECRET),
+        description: parsed.description || 'Webhook was set',
+      });
+    }
+
+    if (url.pathname === '/api/web-admin/users' && request.method === 'GET') {
+      const [stats, rows] = await Promise.all([getAdminStats(env.DB), listAllUsers(env.DB, 100)]);
+      const users = rows.map((u) => ({
+        chat_id: u.chat_id,
+        has_key: Boolean(u.encrypted_key),
+        model: u.model,
+        daily_count: u.daily_count,
+        is_banned: u.is_banned === 1,
+      }));
+      return noStoreJson({ stats, users });
+    }
+
+    if (url.pathname === '/api/web-admin/user-action' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        chat_id?: number;
+        action?: string;
+      };
+      const chatId = Number(body.chat_id);
+      if (!Number.isSafeInteger(chatId)) {
+        return noStoreJson({ error: 'شناسه کاربر (chat_id) نامعتبر است.' }, 400);
+      }
+      switch (body.action) {
+        case 'ban':
+          await setUserBanned(env.DB, chatId, true);
+          return noStoreJson({ ok: true });
+        case 'unban':
+          await setUserBanned(env.DB, chatId, false);
+          return noStoreJson({ ok: true });
+        case 'reset_quota':
+          await resetUserDailyCount(env.DB, chatId);
+          return noStoreJson({ ok: true });
+        case 'clear_messages':
+          await clearMessages(env.DB, chatId);
+          return noStoreJson({ ok: true });
+        default:
+          return noStoreJson({ error: 'عملیات نامعتبر است.' }, 400);
+      }
+    }
+
+    if (url.pathname === '/api/web-admin/content' && request.method === 'GET') {
+      const [apps, memories] = await Promise.all([
+        listAllApps(env.DB, 50),
+        listAllMemories(env.DB, 100),
+      ]);
+      return noStoreJson({ apps, memories });
+    }
+
+    if (url.pathname === '/api/web-admin/app' && request.method === 'DELETE') {
+      const id = (url.searchParams.get('id') || '').trim();
+      if (!id) return noStoreJson({ error: 'شناسه وب‌اپ ارسال نشده است.' }, 400);
+      await deleteWebAppById(env.DB, id);
+      return noStoreJson({ ok: true });
+    }
+
+    if (url.pathname === '/api/web-admin/memory' && request.method === 'DELETE') {
+      const id = Number(url.searchParams.get('id'));
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        return noStoreJson({ error: 'شناسه حافظه نامعتبر است.' }, 400);
+      }
+      await deleteMemoryById(env.DB, id);
+      return noStoreJson({ ok: true });
+    }
+
+    return noStoreJson({ error: 'Not Found' }, 404);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'خطای داخلی سرور';
+    return noStoreJson({ error: `خطای سرور: ${message}` }, 500);
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: WorkerExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -673,6 +1037,19 @@ export default {
       });
     }
 
+    if (request.method === 'GET' && (url.pathname === '/admin' || url.pathname === '/admin/')) {
+      return new Response(renderAdminPanelHtml(), {
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        },
+      });
+    }
+
+    if (url.pathname.startsWith('/api/web-admin/')) {
+      return handleWebAdminApi(request, url, env, workerOrigin);
+    }
+
     if (request.method === 'GET' && (url.pathname === '/panel' || url.pathname === '/panel/')) {
       return new Response(renderMiniAppHtml(), {
         headers: {
@@ -683,16 +1060,18 @@ export default {
     }
 
     if (url.pathname.startsWith('/api/')) {
-      return handleApiRequest(request, url, env);
+      const runtimeEnv = await resolveRuntimeEnv(env);
+      return handleApiRequest(request, url, runtimeEnv);
     }
 
     if (request.method === 'POST') {
-      const secretHeader = request.headers.get('X-Telegram-Bot-Api-Secret-Token');
-      if (env.BOT_SECRET && secretHeader !== env.BOT_SECRET) {
+      const runtimeEnv = await resolveRuntimeEnv(env);
+      const secretHeader = request.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
+      if (runtimeEnv.BOT_SECRET && !timingSafeEqual(secretHeader, runtimeEnv.BOT_SECRET)) {
         return new Response('Unauthorized', { status: 401 });
       }
       const update = (await request.json()) as TelegramUpdate;
-      ctx.waitUntil(processUpdate(update, env, workerOrigin));
+      ctx.waitUntil(processUpdate(update, runtimeEnv, workerOrigin));
       return new Response('OK', { status: 200 });
     }
 

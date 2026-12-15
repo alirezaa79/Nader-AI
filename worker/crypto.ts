@@ -29,7 +29,7 @@ function toHex(buffer: ArrayBuffer): string {
     .join('');
 }
 
-function timingSafeEqual(a: string, b: string): boolean {
+export function timingSafeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) {
@@ -66,6 +66,79 @@ export async function decryptSecret(cipherText: string, secret: string): Promise
 export function maskApiKey(key: string): string {
   if (key.length <= 10) return '****';
   return `${key.slice(0, 6)}...${key.slice(-4)}`;
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: salt.buffer as ArrayBuffer, iterations: 100000, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  return `pbkdf2:${toBase64(salt)}:${toBase64(new Uint8Array(bits))}`;
+}
+
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const parts = (stored || '').split(':');
+  if (parts.length !== 3 || parts[0] !== 'pbkdf2') return false;
+  const salt = fromBase64(parts[1]);
+  const expectedB64 = parts[2];
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: salt.buffer as ArrayBuffer, iterations: 100000, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  const actualB64 = toBase64(new Uint8Array(bits));
+  return timingSafeEqual(actualB64, expectedB64);
+}
+
+export async function createAdminSessionToken(secret: string, ttlSeconds = 43200): Promise<string> {
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const nonce = toHex(crypto.getRandomValues(new Uint8Array(8)).buffer as ArrayBuffer);
+  const payload = `admin.${exp}.${nonce}`;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode((secret || '').trim()),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(payload));
+  return `${payload}.${toHex(sig)}`;
+}
+
+export async function verifyAdminSessionToken(token: string, secret: string): Promise<boolean> {
+  const cleanToken = (token || '').trim();
+  const cleanSecret = (secret || '').trim();
+  if (!cleanToken || !cleanSecret) return false;
+  const parts = cleanToken.split('.');
+  if (parts.length !== 4 || parts[0] !== 'admin') return false;
+  const exp = Number(parts[1]);
+  if (!Number.isFinite(exp) || Math.floor(Date.now() / 1000) > exp) return false;
+  const payload = `${parts[0]}.${parts[1]}.${parts[2]}`;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(cleanSecret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const expected = toHex(await crypto.subtle.sign('HMAC', key, encoder.encode(payload)));
+  return timingSafeEqual(expected, parts[3].toLowerCase());
 }
 
 export async function verifyTelegramInitData(

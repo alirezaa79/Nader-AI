@@ -4,6 +4,18 @@ export function getUtcDateString(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+export async function ensureCoreTables(db: D1Database): Promise<void> {
+  try {
+    await db
+      .prepare(
+        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')))"
+      )
+      .run();
+  } catch {
+    // Ignore if already present
+  }
+}
+
 export async function getOrCreateUser(db: D1Database, chatId: number): Promise<UserRow> {
   const today = getUtcDateString();
   const existing = await db
@@ -100,6 +112,14 @@ export async function incrementDailyCount(db: D1Database, chatId: number): Promi
     .run();
 }
 
+export async function resetUserDailyCount(db: D1Database, chatId: number): Promise<void> {
+  const today = getUtcDateString();
+  await db
+    .prepare("UPDATE users SET daily_count = 0, daily_date = ?, updated_at = datetime('now') WHERE chat_id = ?")
+    .bind(today, chatId)
+    .run();
+}
+
 export async function incrementImageCount(db: D1Database, chatId: number): Promise<void> {
   const today = getUtcDateString();
   try {
@@ -161,6 +181,18 @@ export async function appendMessage(
 
 export async function clearMessages(db: D1Database, chatId: number): Promise<void> {
   await db.prepare('DELETE FROM messages WHERE chat_id = ?').bind(chatId).run();
+}
+
+export async function listAllUsers(db: D1Database, limit = 100): Promise<UserRow[]> {
+  try {
+    const res = await db
+      .prepare('SELECT * FROM users ORDER BY updated_at DESC LIMIT ?')
+      .bind(limit)
+      .all<UserRow>();
+    return res.results ?? [];
+  } catch {
+    return [];
+  }
 }
 
 export async function getAdminStats(db: D1Database): Promise<{
@@ -227,11 +259,28 @@ export async function listUserApps(db: D1Database, chatId: number, limit = 10): 
   }
 }
 
+export async function listAllApps(db: D1Database, limit = 50): Promise<AppRow[]> {
+  try {
+    const res = await db
+      .prepare('SELECT id, chat_id, title, created_at FROM apps ORDER BY created_at DESC LIMIT ?')
+      .bind(limit)
+      .all<AppRow>();
+    return res.results ?? [];
+  } catch {
+    return [];
+  }
+}
+
 export async function deleteWebApp(db: D1Database, id: string, chatId: number): Promise<boolean> {
   const info = await db
     .prepare('DELETE FROM apps WHERE id = ? AND chat_id = ?')
     .bind(id, chatId)
     .run();
+  return (info.meta?.changes ?? 0) > 0;
+}
+
+export async function deleteWebAppById(db: D1Database, id: string): Promise<boolean> {
+  const info = await db.prepare('DELETE FROM apps WHERE id = ?').bind(id).run();
   return (info.meta?.changes ?? 0) > 0;
 }
 
@@ -255,11 +304,28 @@ export async function listMemories(db: D1Database, chatId: number, limit = 20): 
   }
 }
 
+export async function listAllMemories(db: D1Database, limit = 100): Promise<MemoryRow[]> {
+  try {
+    const res = await db
+      .prepare('SELECT * FROM memories ORDER BY id DESC LIMIT ?')
+      .bind(limit)
+      .all<MemoryRow>();
+    return res.results ?? [];
+  } catch {
+    return [];
+  }
+}
+
 export async function deleteMemory(db: D1Database, id: number, chatId: number): Promise<boolean> {
   const res = await db
     .prepare('DELETE FROM memories WHERE id = ? AND chat_id = ?')
     .bind(id, chatId)
     .run();
+  return (res.meta?.changes ?? 0) > 0;
+}
+
+export async function deleteMemoryById(db: D1Database, id: number): Promise<boolean> {
+  const res = await db.prepare('DELETE FROM memories WHERE id = ?').bind(id).run();
   return (res.meta?.changes ?? 0) > 0;
 }
 
@@ -276,13 +342,35 @@ export async function getDynamicSetting(db: D1Database, key: string): Promise<st
   }
 }
 
+export async function getAllDynamicSettings(db: D1Database): Promise<Record<string, string>> {
+  try {
+    const res = await db.prepare('SELECT key, value FROM settings').all<SettingRow>();
+    const map: Record<string, string> = {};
+    for (const row of res.results ?? []) {
+      map[row.key] = row.value;
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+
 export async function setDynamicSetting(db: D1Database, key: string, value: string): Promise<void> {
+  await ensureCoreTables(db);
   await db
     .prepare(
       "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')"
     )
     .bind(key, value)
     .run();
+}
+
+export async function deleteDynamicSetting(db: D1Database, key: string): Promise<void> {
+  try {
+    await db.prepare('DELETE FROM settings WHERE key = ?').bind(key).run();
+  } catch {
+    // ignore
+  }
 }
 
 export async function setUserBanned(db: D1Database, chatId: number, banned: boolean): Promise<void> {

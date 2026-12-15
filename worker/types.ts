@@ -32,6 +32,7 @@ export interface WorkerExecutionContext {
 export interface Env {
   DB: D1Database;
   AI: WorkerAi;
+  ADMIN_PASSWORD?: string;
   BOT_TOKEN: string;
   BOT_SECRET: string;
   DEFAULT_OPENROUTER_KEY: string;
