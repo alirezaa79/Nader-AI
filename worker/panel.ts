@@ -10,7 +10,7 @@ const PANEL_HTML = `<!doctype html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>پنل کاربری ربات هوش مصنوعی</title>
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://telegram.org/js/telegram-web-app.js" async></script>
   <style>
     :root {
       --bg: #f8fafc;
@@ -136,11 +136,18 @@ const PANEL_HTML = `<!doctype html>
   </div>
   <div class="toast" id="toast"></div>
   <script>
-    const tg = window.Telegram && window.Telegram.WebApp;
-    if (tg) {
-      tg.ready();
-      tg.expand();
-      const tp = tg.themeParams || {};
+    function readHashParam(name) {
+      try {
+        const rawHash = (window.location.hash || '').replace(/^#/, '');
+        if (!rawHash) return '';
+        return new URLSearchParams(rawHash).get(name) || '';
+      } catch {
+        return '';
+      }
+    }
+
+    function applyThemeParams(tp) {
+      if (!tp || typeof tp !== 'object') return;
       const root = document.documentElement.style;
       if (tp.bg_color) root.setProperty('--bg', tp.bg_color);
       if (tp.secondary_bg_color) root.setProperty('--surface', tp.secondary_bg_color);
@@ -149,19 +156,63 @@ const PANEL_HTML = `<!doctype html>
       if (tp.button_color) root.setProperty('--accent', tp.button_color);
       if (tp.button_text_color) root.setProperty('--accent-text', tp.button_text_color);
     }
-    const initData = (tg && tg.initData) || '';
+
+    const tg = window.Telegram && window.Telegram.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      applyThemeParams(tg.themeParams);
+    } else {
+      const hashTheme = readHashParam('tgWebAppThemeParams');
+      if (hashTheme) {
+        try { applyThemeParams(JSON.parse(hashTheme)); } catch {}
+      }
+    }
+
+    function resolveInitData() {
+      const fromTg = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) || '';
+      if (fromTg) {
+        try { sessionStorage.setItem('tg_init_data', fromTg); } catch {}
+        return fromTg;
+      }
+      const fromHash = readHashParam('tgWebAppData');
+      if (fromHash) {
+        try { sessionStorage.setItem('tg_init_data', fromHash); } catch {}
+        return fromHash;
+      }
+      try { return sessionStorage.getItem('tg_init_data') || ''; } catch { return ''; }
+    }
+
+    function resolvePanelToken() {
+      const urlParams = new URLSearchParams(window.location.search);
+      const fromQuery = urlParams.get('token') || '';
+      if (fromQuery) {
+        try { sessionStorage.setItem('panel_auth_token', fromQuery); } catch {}
+        try {
+          urlParams.delete('token');
+          const cleanUrl = window.location.pathname + (urlParams.toString() ? '?' + urlParams.toString() : '') + window.location.hash;
+          window.history.replaceState(null, '', cleanUrl);
+        } catch {}
+        return fromQuery;
+      }
+      try { return sessionStorage.getItem('panel_auth_token') || ''; } catch { return ''; }
+    }
+
+    let initData = resolveInitData();
+    const panelToken = resolvePanelToken();
     let state = { me: null, models: [], apps: [], memories: [] };
     function showToast(msg) {
       const el = document.getElementById('toast');
       el.textContent = msg;
       el.style.display = 'block';
-      setTimeout(() => { el.style.display = 'none'; }, 2800);
+      setTimeout(() => { el.style.display = 'none'; }, 3500);
     }
     async function api(path, options = {}) {
-      const res = await fetch(path, {
-        ...options,
-        headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': initData, ...(options.headers || {}) },
-      });
+      if (!initData) initData = resolveInitData();
+      const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+      if (initData) headers['X-Telegram-Init-Data'] = initData;
+      if (panelToken) headers['X-Panel-Token'] = panelToken;
+      const res = await fetch(path, { ...options, headers });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'خطا در ارتباط با سرور');
       return data;

@@ -1,4 +1,11 @@
-import { decryptSecret, encryptSecret, maskApiKey, verifyTelegramInitData } from './crypto';
+import {
+  createPanelToken,
+  decryptSecret,
+  encryptSecret,
+  maskApiKey,
+  verifyPanelToken,
+  verifyTelegramInitData,
+} from './crypto';
 import {
   appendMessage,
   clearAllMemories,
@@ -84,6 +91,7 @@ async function handleCommand(
 
   switch (command) {
     case '/start': {
+      const panelToken = await createPanelToken(chatId, `${env.BOT_TOKEN}:${env.ENCRYPTION_SECRET || 'panel'}`);
       await sendMessage(
         env.BOT_TOKEN,
         chatId,
@@ -97,7 +105,9 @@ async function handleCommand(
         ].join('\n'),
         {
           parseMode: 'HTML',
-          inlineKeyboard: [[{ text: '🎛 باز کردن پنل کاربری', web_app: { url: `${workerOrigin}/panel` } }]],
+          inlineKeyboard: [
+            [{ text: '🎛 باز کردن پنل کاربری', web_app: { url: `${workerOrigin}/panel?token=${encodeURIComponent(panelToken)}` } }],
+          ],
         }
       );
       return;
@@ -281,12 +291,15 @@ async function handleCommand(
     }
 
     case '/panel': {
+      const panelToken = await createPanelToken(chatId, `${env.BOT_TOKEN}:${env.ENCRYPTION_SECRET || 'panel'}`);
       await sendMessage(
         env.BOT_TOKEN,
         chatId,
         'برای مدیریت اشتراک، انتخاب مدل و مشاهده اپ‌ها دکمه زیر را لمس کنید:',
         {
-          inlineKeyboard: [[{ text: '🎛 باز کردن پنل مینی‌اپ', web_app: { url: `${workerOrigin}/panel` } }]],
+          inlineKeyboard: [
+            [{ text: '🎛 باز کردن پنل مینی‌اپ', web_app: { url: `${workerOrigin}/panel?token=${encodeURIComponent(panelToken)}` } }],
+          ],
         }
       );
       return;
@@ -467,12 +480,31 @@ let modelsCache: { fetchedAt: number; data: Array<{ id: string; name?: string }>
 
 async function handleApiRequest(request: Request, url: URL, env: Env): Promise<Response> {
   const initData = request.headers.get('X-Telegram-Init-Data') || '';
-  const verified = await verifyTelegramInitData(initData, env.BOT_TOKEN);
-  if (!verified.valid || !verified.userId) {
-    return Response.json({ error: 'احراز هویت تلگرام نامعتبر است' }, { status: 401 });
+  const panelToken = request.headers.get('X-Panel-Token') || '';
+
+  let userId: number | null = null;
+  if (initData) {
+    const verified = await verifyTelegramInitData(initData, env.BOT_TOKEN);
+    if (verified.valid && verified.userId) {
+      userId = verified.userId;
+    }
   }
 
-  const chatId = verified.userId;
+  if (!userId && panelToken) {
+    const tokenRes = await verifyPanelToken(panelToken, `${env.BOT_TOKEN}:${env.ENCRYPTION_SECRET || 'panel'}`);
+    if (tokenRes.valid && tokenRes.userId) {
+      userId = tokenRes.userId;
+    }
+  }
+
+  if (!userId) {
+    return Response.json(
+      { error: 'احراز هویت تلگرام نامعتبر است. لطفاً پنل را از طریق دستور /panel داخل ربات باز کنید.' },
+      { status: 401 }
+    );
+  }
+
+  const chatId = userId;
   const admin = isAdminUser(chatId, env);
   const user = await getOrCreateUser(env.DB, chatId);
 

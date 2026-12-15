@@ -23,6 +23,21 @@ function fromBase64(b64: string): Uint8Array {
   return bytes;
 }
 
+function toHex(buffer: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 export async function encryptSecret(plainText: string, secret: string): Promise<string> {
   const key = await deriveAesKey(secret);
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -56,14 +71,18 @@ export function maskApiKey(key: string): string {
 export async function verifyTelegramInitData(
   initData: string,
   botToken: string
-): Promise<{ valid: boolean; userId: number | null }> {
-  if (!initData || !botToken) return { valid: false, userId: null };
-  const params = new URLSearchParams(initData);
-  const hash = params.get('hash');
-  if (!hash) return { valid: false, userId: null };
+): Promise<{ valid: boolean; userId: number | null; reason?: string }> {
+  const cleanInit = initData.trim();
+  const cleanToken = botToken.trim();
+  if (!cleanInit) return { valid: false, userId: null, reason: 'missing_init_data' };
+  if (!cleanToken) return { valid: false, userId: null, reason: 'missing_bot_token' };
+
+  const params = new URLSearchParams(cleanInit);
+  const hash = (params.get('hash') || '').trim().toLowerCase();
+  if (!hash) return { valid: false, userId: null, reason: 'missing_hash' };
 
   params.delete('hash');
-  const entries = Array.from(params.entries()).sort(([a], [b]) => a.localeCompare(b));
+  const entries = Array.from(params.entries()).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const dataCheckString = entries.map(([k, v]) => `${k}=${v}`).join('\n');
 
   const secretKeyMaterial = await crypto.subtle.importKey(
@@ -73,7 +92,7 @@ export async function verifyTelegramInitData(
     false,
     ['sign']
   );
-  const secretKey = await crypto.subtle.sign('HMAC', secretKeyMaterial, encoder.encode(botToken));
+  const secretKey = await crypto.subtle.sign('HMAC', secretKeyMaterial, encoder.encode(cleanToken));
 
   const hmacKey = await crypto.subtle.importKey(
     'raw',
@@ -83,20 +102,70 @@ export async function verifyTelegramInitData(
     ['sign']
   );
   const signature = await crypto.subtle.sign('HMAC', hmacKey, encoder.encode(dataCheckString));
-  const hexSignature = Array.from(new Uint8Array(signature))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  const hexSignature = toHex(signature);
 
-  if (hexSignature !== hash) {
-    return { valid: false, userId: null };
+  if (!timingSafeEqual(hexSignature, hash)) {
+    return { valid: false, userId: null, reason: 'hash_mismatch' };
   }
 
   const userRaw = params.get('user');
-  if (!userRaw) return { valid: false, userId: null };
+  if (!userRaw) return { valid: false, userId: null, reason: 'missing_user' };
   try {
     const userObj = JSON.parse(userRaw) as { id?: number };
-    return { valid: typeof userObj.id === 'number', userId: userObj.id ?? null };
+    if (typeof userObj.id !== 'number') {
+      return { valid: false, userId: null, reason: 'invalid_user_id' };
+    }
+    return { valid: true, userId: userObj.id };
   } catch {
+    return { valid: false, userId: null, reason: 'invalid_user_json' };
+  }
+}
+
+export async function createPanelToken(
+  chatId: number,
+  secret: string,
+  ttlSeconds = 86400
+): Promise<string> {
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const payload = `${chatId}.${exp}`;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret.trim()),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(payload));
+  return `${payload}.${toHex(sig)}`;
+}
+
+export async function verifyPanelToken(
+  token: string,
+  secret: string
+): Promise<{ valid: boolean; userId: number | null }> {
+  const cleanToken = token.trim();
+  const cleanSecret = secret.trim();
+  if (!cleanToken || !cleanSecret) return { valid: false, userId: null };
+
+  const parts = cleanToken.split('.');
+  if (parts.length !== 3) return { valid: false, userId: null };
+  const [uidStr, expStr, sigHex] = parts;
+  const uid = Number(uidStr);
+  const exp = Number(expStr);
+  if (!Number.isFinite(uid) || !Number.isFinite(exp)) return { valid: false, userId: null };
+  if (Math.floor(Date.now() / 1000) > exp) return { valid: false, userId: null };
+
+  const payload = `${uidStr}.${expStr}`;
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(cleanSecret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const expected = toHex(await crypto.subtle.sign('HMAC', key, encoder.encode(payload)));
+  if (!timingSafeEqual(expected, sigHex.toLowerCase())) {
     return { valid: false, userId: null };
   }
+  return { valid: true, userId: uid };
 }
