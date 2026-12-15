@@ -89,6 +89,22 @@ export interface SettingRow {
   updated_at: string;
 }
 
+export interface ProviderKeyRow {
+  id: string;
+  provider: string;
+  label: string;
+  base_url: string;
+  model: string;
+  encrypted_key: string;
+  priority: number;
+  is_enabled: number;
+  cooldown_until: number;
+  fail_count: number;
+  success_count: number;
+  last_error: string;
+  created_at: string;
+}
+
 export interface TelegramInlineButton {
   text: string;
   callback_data?: string;

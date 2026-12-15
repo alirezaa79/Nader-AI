@@ -136,7 +136,7 @@ const ADMIN_HTML = `<!doctype html>
     <div id="dashboard" class="hidden" style="display:flex;flex-direction:column;gap:18px;">
       <div class="tabs">
         <button class="tab active" data-tab="config">تنظیمات ربات و کلیدها</button>
-        <button class="tab" data-tab="custom">سرویس‌دهنده سوم‌شخص</button>
+        <button class="tab" data-tab="custom">حلقه کلیدها و سرویس‌دهنده‌ها</button>
         <button class="tab" data-tab="users">کاربران و دیتابیس D1</button>
         <button class="tab" data-tab="content">وب‌اپ‌ها و حافظه‌ها</button>
       </div>
@@ -210,52 +210,73 @@ const ADMIN_HTML = `<!doctype html>
         <div id="webhookResult" class="msg-box hidden mono" dir="ltr"></div>
       </section>
 
-      <!-- Tab 2: Third-Party Custom Provider -->
+      <!-- Tab 2: Unlimited Key Ring & Failover Providers -->
       <section id="tab-custom" class="card hidden">
-        <div class="card-title">اتصال به سایت‌های سوم‌شخص (OpenAI-Compatible API)</div>
-        <p class="sub">آدرس Base URL و API Key هر سایتی (مثل AvalAI، DeepSeek، Together، Groq، SiliconFlow و...) را وارد کنید، لیست مدل‌ها را مستقیم دریافت کنید و یکی را به عنوان مدل اصلی ربات انتخاب نمایید.</p>
-
-        <div id="customProviderStatus" class="msg-box">در حال بررسی وضعیت...</div>
-
-        <div class="grid-2">
-          <div class="field">
-            <label><span>لینک Base URL سرویس‌دهنده (HTTPS)</span></label>
-            <input type="url" id="in_CUSTOM_BASE_URL" placeholder="https://api.avalai.ir/v1" dir="ltr" />
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+          <div>
+            <div class="card-title">حلقه نامحدود کلیدها و جابجایی خودکار (Failover Ring)</div>
+            <p class="sub">به تعداد نامحدود کلید از گوگل، گراک، اوپن‌روتر، دیپ‌سیک، آوال‌ای‌آی یا هر سایت دلخواه اضافه کنید؛ هر زمان یک کلید به لیمیت (429/Quota) بخورد، ربات خودکار و فوری سراغ کلید بعدی در حلقه می‌رود.</p>
           </div>
-
-          <div class="field">
-            <label><span>API Key سرویس‌دهنده</span><span class="status-note" id="st_CUSTOM_API_KEY"></span></label>
-            <input type="password" id="in_CUSTOM_API_KEY" placeholder="کلید API سایت (در صورت ذخیره قبلی خالی بگذارید)" dir="ltr" />
-          </div>
+          <button type="button" id="toggleAddKeyBtn" class="btn btn-primary">+ افزودن کلید جدید به حلقه</button>
         </div>
 
-        <div class="actions">
-          <button type="button" id="fetchCustomModelsBtn" class="btn btn-primary">دریافت لیست مدل‌ها از سایت</button>
-          <button type="button" id="disableCustomProviderBtn" class="btn btn-danger">غیرفعال‌سازی و بازگشت به حالت پیش‌فرض</button>
-        </div>
+        <div id="ringSummaryBox" class="msg-box">در حال بارگذاری حلقه کلیدها...</div>
 
-        <div id="customModelsPanel" class="list hidden" style="padding-top:6px;">
+        <!-- Step-by-step Add Key Form -->
+        <div id="addKeyFormCard" class="card hidden" style="background:var(--bg);">
+          <div class="card-title">افزودن کلید جدید به حلقه</div>
+
+          <div class="grid-2">
+            <!-- Step 1: Provider -->
+            <div class="field">
+              <label><span>۱. انتخاب سرویس‌دهنده</span></label>
+              <select id="ringProvider"></select>
+            </div>
+
+            <!-- Optional Label -->
+            <div class="field">
+              <label><span>برچسب دلخواه (اختیاری)</span></label>
+              <input type="text" id="ringLabel" placeholder="مثلاً: اکانت ۱ گوگل یا کلید بکاپ" />
+            </div>
+          </div>
+
+          <!-- Custom URL field (shown only for custom provider) -->
+          <div class="field hidden" id="ringCustomUrlWrap">
+            <label><span>لینک Base URL سرویس‌دهنده دلخواه (HTTPS)</span></label>
+            <input type="url" id="ringCustomBaseUrl" placeholder="https://api.example.com/v1" dir="ltr" />
+          </div>
+
+          <!-- Step 2: Model -->
           <div class="grid-2">
             <div class="field">
-              <label><span>جستجو در مدل‌های دریافت‌شده</span><span class="status-note" id="customModelsCount"></span></label>
-              <input type="text" id="in_CUSTOM_MODEL_SEARCH" placeholder="مثلاً gpt-4o یا claude یا gemini یا deepseek" dir="ltr" />
+              <label><span>۲. انتخاب مدل</span><span class="status-note" id="ringModelsCount"></span></label>
+              <select id="ringModelSelect" dir="ltr"></select>
             </div>
 
             <div class="field">
-              <label><span>انتخاب مدل اصلی</span></label>
-              <select id="sel_CUSTOM_MODEL" dir="ltr"></select>
+              <label><span>شناسه مدل نهایی (قابل ویرایش دستی)</span></label>
+              <input type="text" id="ringModelInput" placeholder="مثلاً gemini-2.5-flash" dir="ltr" />
             </div>
+          </div>
+
+          <!-- Step 3: API Key -->
+          <div class="field">
+            <label><span>۳. وارد کردن API Key</span></label>
+            <div class="input-row">
+              <input type="password" id="ringApiKey" placeholder="کلید API را وارد کنید..." dir="ltr" />
+              <button type="button" id="ringFetchModelsBtn" class="btn btn-ghost">دریافت زنده مدل‌ها</button>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button type="button" id="ringAddSubmitBtn" class="btn btn-primary">افزودن کلید به حلقه</button>
+            <button type="button" id="ringCancelBtn" class="btn btn-ghost">بستن فرم</button>
           </div>
         </div>
 
-        <div class="field">
-          <label><span>شناسه مدل انتخاب‌شده برای ربات (قابل ویرایش دستی)</span></label>
-          <input type="text" id="in_CUSTOM_SELECTED_MODEL" placeholder="نام دقیق مدل پس از دریافت یا به‌صورت دستی" dir="ltr" />
-        </div>
-
-        <div class="actions">
-          <button type="button" id="saveCustomProviderBtn" class="btn btn-primary">ذخیره و انتخاب به عنوان مدل اصلی ربات</button>
-        </div>
+        <!-- Live Key Ring List -->
+        <div class="card-title" style="padding-top:4px;">لیست کلیدهای حلقه (به ترتیب اولویت اجرا)</div>
+        <div class="list" id="keyRingList"></div>
       </section>
 
       <!-- Tab 2: Users & Stats -->
@@ -401,8 +422,9 @@ const ADMIN_HTML = `<!doctype html>
     }
 
     async function loadDashboard() {
-      const [cfg, usersData, contentData] = await Promise.all([
+      const [cfg, ringData, usersData, contentData] = await Promise.all([
         api('/api/web-admin/config'),
+        api('/api/web-admin/key-ring'),
         api('/api/web-admin/users'),
         api('/api/web-admin/content'),
       ]);
@@ -413,23 +435,13 @@ const ADMIN_HTML = `<!doctype html>
       document.getElementById('st_DEFAULT_OPENROUTER_KEY').textContent = cfg.secrets.DEFAULT_OPENROUTER_KEY || 'رایگان کلادفلر';
       document.getElementById('st_TAVILY_API_KEY').textContent = cfg.secrets.TAVILY_API_KEY || 'خاموش';
       document.getElementById('st_ADMIN_ID').textContent = cfg.values.ADMIN_ID ? 'فعال' : 'تنظیم نشده';
-      document.getElementById('st_CUSTOM_API_KEY').textContent = cfg.secrets.CUSTOM_API_KEY || 'تنظیم نشده';
 
       document.getElementById('in_ADMIN_ID').value = cfg.values.ADMIN_ID || '';
       document.getElementById('in_DEFAULT_MODEL').value = cfg.values.DEFAULT_MODEL || '';
       document.getElementById('in_FREE_DAILY_LIMIT').value = cfg.values.FREE_DAILY_LIMIT || 15;
       document.getElementById('in_FREE_IMAGE_LIMIT').value = cfg.values.FREE_IMAGE_LIMIT || 3;
-      document.getElementById('in_CUSTOM_BASE_URL').value = cfg.values.CUSTOM_API_BASE_URL || '';
-      document.getElementById('in_CUSTOM_SELECTED_MODEL').value = cfg.values.DEFAULT_MODEL || '';
 
-      const customStatusEl = document.getElementById('customProviderStatus');
-      if (cfg.values.ACTIVE_PROVIDER_MODE === 'custom' && cfg.values.CUSTOM_API_BASE_URL) {
-        customStatusEl.textContent = 'وضعیت فعلی: سرویس سوم‌شخص فعال است (' + cfg.values.CUSTOM_API_BASE_URL + ') · مدل اصلی: ' + (cfg.values.DEFAULT_MODEL || '-');
-        customStatusEl.className = 'msg-box msg-ok';
-      } else {
-        customStatusEl.textContent = 'وضعیت فعلی: غیرفعال (ربات روی حالت پیش‌فرض / رایگان کلادفلر کار می‌کند)';
-        customStatusEl.className = 'msg-box';
-      }
+      renderKeyRingSection(ringData);
 
       const statsGrid = document.getElementById('statsGrid');
       statsGrid.textContent = '';
@@ -638,89 +650,254 @@ const ADMIN_HTML = `<!doctype html>
       }
     });
 
-    let fetchedCustomModels = [];
+    let ringProvidersCatalog = [];
+    let ringProvidersInitialized = false;
 
-    function renderCustomModelsSelect(query) {
-      const sel = document.getElementById('sel_CUSTOM_MODEL');
-      const countEl = document.getElementById('customModelsCount');
-      const q = (query || '').trim().toLowerCase();
-      const filtered = q
-        ? fetchedCustomModels.filter((m) => m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q))
-        : fetchedCustomModels;
+    function getSelectedRingPreset() {
+      const pid = document.getElementById('ringProvider').value;
+      return ringProvidersCatalog.find((p) => p.id === pid) || null;
+    }
+
+    function populateRingModelOptions(models, keepCurrent) {
+      const sel = document.getElementById('ringModelSelect');
+      const input = document.getElementById('ringModelInput');
+      const countEl = document.getElementById('ringModelsCount');
+      const prevVal = input.value.trim();
 
       sel.textContent = '';
-      filtered.forEach((m) => {
+      if (!models || !models.length) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'مدل را دستی وارد کنید یا دکمه دریافت زنده مدل‌ها را بزنید';
+        sel.appendChild(opt);
+        countEl.textContent = '';
+        if (!keepCurrent) input.value = '';
+        return;
+      }
+
+      models.forEach((m) => {
         const opt = document.createElement('option');
         opt.value = m.id;
-        opt.textContent = m.label;
+        opt.textContent = m.label || m.id;
         sel.appendChild(opt);
       });
+      countEl.textContent = models.length + ' مدل';
 
-      countEl.textContent = filtered.length + ' از ' + fetchedCustomModels.length + ' مدل';
-      if (filtered.length > 0) {
-        const currentModel = document.getElementById('in_CUSTOM_SELECTED_MODEL').value.trim();
-        const hasCurrent = filtered.some((m) => m.id === currentModel);
-        sel.value = hasCurrent ? currentModel : filtered[0].id;
-        document.getElementById('in_CUSTOM_SELECTED_MODEL').value = sel.value;
+      if (keepCurrent && prevVal && models.some((m) => m.id === prevVal)) {
+        sel.value = prevVal;
+      } else {
+        sel.value = models[0].id;
+        input.value = models[0].id;
       }
     }
 
-    document.getElementById('in_CUSTOM_MODEL_SEARCH').addEventListener('input', (e) => {
-      renderCustomModelsSelect(e.target.value);
+    function onRingProviderChange() {
+      const preset = getSelectedRingPreset();
+      const customUrlWrap = document.getElementById('ringCustomUrlWrap');
+      const apiKeyInput = document.getElementById('ringApiKey');
+      if (!preset) return;
+      customUrlWrap.classList.toggle('hidden', !preset.isCustom);
+      apiKeyInput.placeholder = preset.keyHint || 'کلید API را وارد کنید...';
+      populateRingModelOptions(preset.models || [], false);
+    }
+
+    function renderKeyRingSection(ringData) {
+      ringProvidersCatalog = Array.isArray(ringData.providers) ? ringData.providers : [];
+      const keys = Array.isArray(ringData.keys) ? ringData.keys : [];
+
+      if (!ringProvidersInitialized && ringProvidersCatalog.length) {
+        const providerSel = document.getElementById('ringProvider');
+        providerSel.textContent = '';
+        ringProvidersCatalog.forEach((p) => {
+          const opt = document.createElement('option');
+          opt.value = p.id;
+          opt.textContent = p.label;
+          providerSel.appendChild(opt);
+        });
+        ringProvidersInitialized = true;
+        onRingProviderChange();
+      }
+
+      const enabledCount = keys.filter((k) => k.is_enabled).length;
+      const readyCount = keys.filter((k) => k.is_enabled && k.cooldown_remaining === 0).length;
+      const summaryEl = document.getElementById('ringSummaryBox');
+      if (enabledCount > 0) {
+        summaryEl.textContent = 'حلقه کلیدها فعال است: ' + readyCount + ' کلید آماده از مجموع ' + enabledCount + ' کلید فعال (در صورت لیمیت، جابجایی خودکار انجام می‌شود)';
+        summaryEl.className = 'msg-box msg-ok';
+      } else {
+        summaryEl.textContent = 'هنوز کلید فعالی در حلقه وجود ندارد (ربات روی حالت پیش‌فرض / رایگان کلادفلر کار می‌کند). روی «+ افزودن کلید جدید به حلقه» بزنید.';
+        summaryEl.className = 'msg-box';
+        document.getElementById('addKeyFormCard').classList.remove('hidden');
+      }
+
+      const listEl = document.getElementById('keyRingList');
+      listEl.textContent = '';
+      if (!keys.length) {
+        const empty = document.createElement('div');
+        empty.className = 'sub';
+        empty.textContent = 'هیچ کلیدی در حلقه ثبت نشده است.';
+        listEl.appendChild(empty);
+        return;
+      }
+
+      keys.forEach((k, idx) => {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+
+        const info = document.createElement('div');
+        info.style.flex = '1';
+        info.style.minWidth = '240px';
+
+        const title = document.createElement('div');
+        title.style.fontSize = '13px';
+        title.style.fontWeight = '700';
+        const labelPart = k.label ? ' — ' + k.label : '';
+        title.textContent = '#' + (idx + 1) + ' ' + k.provider_label + labelPart;
+
+        const meta = document.createElement('div');
+        meta.className = 'sub mono';
+        meta.textContent = 'مدل: ' + k.model + ' · کلید: ' + k.key_masked + ' · موفق: ' + k.success_count + ' · خطا: ' + k.fail_count;
+
+        const statusLine = document.createElement('div');
+        statusLine.className = 'sub';
+        if (!k.is_enabled) {
+          statusLine.textContent = 'وضعیت: غیرفعال';
+        } else if (k.cooldown_remaining > 0) {
+          const mins = Math.ceil(k.cooldown_remaining / 60);
+          statusLine.style.color = 'var(--danger)';
+          statusLine.textContent = 'وضعیت: در استراحت (بازگشت خودکار تا ' + mins + ' دقیقه دیگر)' + (k.last_error ? ' · خطا: ' + k.last_error : '');
+        } else {
+          statusLine.style.color = 'var(--success)';
+          statusLine.textContent = 'وضعیت: آماده و فعال';
+        }
+
+        info.appendChild(title);
+        info.appendChild(meta);
+        info.appendChild(statusLine);
+
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+
+        if (idx > 0) {
+          const upBtn = document.createElement('button');
+          upBtn.className = 'btn btn-ghost';
+          upBtn.textContent = 'بالا';
+          upBtn.onclick = async () => {
+            await api('/api/web-admin/key-ring/action', { method: 'POST', body: JSON.stringify({ id: k.id, action: 'move_up' }) });
+            await loadDashboard();
+          };
+          actions.appendChild(upBtn);
+        }
+
+        if (idx < keys.length - 1) {
+          const downBtn = document.createElement('button');
+          downBtn.className = 'btn btn-ghost';
+          downBtn.textContent = 'پایین';
+          downBtn.onclick = async () => {
+            await api('/api/web-admin/key-ring/action', { method: 'POST', body: JSON.stringify({ id: k.id, action: 'move_down' }) });
+            await loadDashboard();
+          };
+          actions.appendChild(downBtn);
+        }
+
+        if (k.cooldown_remaining > 0 || k.fail_count > 0) {
+          const resetBtn = document.createElement('button');
+          resetBtn.className = 'btn btn-ghost';
+          resetBtn.textContent = 'ریست';
+          resetBtn.onclick = async () => {
+            await api('/api/web-admin/key-ring/action', { method: 'POST', body: JSON.stringify({ id: k.id, action: 'reset_cooldown' }) });
+            showNotice('وضعیت کلید ریست شد و دوباره آماده استفاده است.', false);
+            await loadDashboard();
+          };
+          actions.appendChild(resetBtn);
+        }
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.className = 'btn btn-ghost';
+        toggleBtn.textContent = k.is_enabled ? 'غیرفعال' : 'فعال';
+        toggleBtn.onclick = async () => {
+          await api('/api/web-admin/key-ring/action', {
+            method: 'POST',
+            body: JSON.stringify({ id: k.id, action: 'toggle', is_enabled: !k.is_enabled }),
+          });
+          await loadDashboard();
+        };
+        actions.appendChild(toggleBtn);
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn btn-danger';
+        delBtn.textContent = 'حذف';
+        delBtn.onclick = async () => {
+          await api('/api/web-admin/key-ring/action', { method: 'POST', body: JSON.stringify({ id: k.id, action: 'delete' }) });
+          showNotice('کلید از حلقه حذف شد.', false);
+          await loadDashboard();
+        };
+        actions.appendChild(delBtn);
+
+        row.appendChild(info);
+        row.appendChild(actions);
+        listEl.appendChild(row);
+      });
+    }
+
+    document.getElementById('toggleAddKeyBtn').addEventListener('click', () => {
+      document.getElementById('addKeyFormCard').classList.toggle('hidden');
+    });
+    document.getElementById('ringCancelBtn').addEventListener('click', () => {
+      document.getElementById('addKeyFormCard').classList.add('hidden');
+    });
+    document.getElementById('ringProvider').addEventListener('change', onRingProviderChange);
+    document.getElementById('ringModelSelect').addEventListener('change', (e) => {
+      if (e.target.value) document.getElementById('ringModelInput').value = e.target.value;
     });
 
-    document.getElementById('sel_CUSTOM_MODEL').addEventListener('change', (e) => {
-      document.getElementById('in_CUSTOM_SELECTED_MODEL').value = e.target.value;
-    });
-
-    document.getElementById('fetchCustomModelsBtn').addEventListener('click', async () => {
-      const btn = document.getElementById('fetchCustomModelsBtn');
-      const baseUrl = document.getElementById('in_CUSTOM_BASE_URL').value.trim();
-      const apiKey = document.getElementById('in_CUSTOM_API_KEY').value.trim();
+    document.getElementById('ringFetchModelsBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('ringFetchModelsBtn');
+      const preset = getSelectedRingPreset();
+      const baseUrl = preset && !preset.isCustom ? preset.baseUrl : document.getElementById('ringCustomBaseUrl').value.trim();
+      const apiKey = document.getElementById('ringApiKey').value.trim();
+      if (!baseUrl) {
+        showNotice('ابتدا لینک Base URL سرویس‌دهنده را وارد کنید.', true);
+        return;
+      }
+      if (!apiKey) {
+        showNotice('برای دریافت زنده مدل‌ها ابتدا API Key را وارد کنید.', true);
+        return;
+      }
       btn.disabled = true;
-      btn.textContent = 'در حال دریافت مدل‌ها...';
+      btn.textContent = 'در حال دریافت...';
       try {
         const res = await api('/api/web-admin/custom-provider/models', {
           method: 'POST',
           body: JSON.stringify({ base_url: baseUrl, api_key: apiKey }),
         });
-        if (res.resolvedBaseUrl) {
-          document.getElementById('in_CUSTOM_BASE_URL').value = res.resolvedBaseUrl;
+        if (preset && preset.isCustom && res.resolvedBaseUrl) {
+          document.getElementById('ringCustomBaseUrl').value = res.resolvedBaseUrl;
         }
-        fetchedCustomModels = Array.isArray(res.models) ? res.models : [];
-        document.getElementById('customModelsPanel').classList.remove('hidden');
-        document.getElementById('in_CUSTOM_MODEL_SEARCH').value = '';
-        renderCustomModelsSelect('');
-        showNotice(fetchedCustomModels.length + ' مدل با موفقیت از سرویس‌دهنده دریافت شد. مدل دلخواه را انتخاب و ذخیره کنید.', false);
+        populateRingModelOptions(res.models || [], true);
+        showNotice((res.models || []).length + ' مدل به‌صورت زنده دریافت شد.', false);
       } catch (err) {
         showNotice(err.message, true);
       } finally {
         btn.disabled = false;
-        btn.textContent = 'دریافت لیست مدل‌ها از سایت';
+        btn.textContent = 'دریافت زنده مدل‌ها';
       }
     });
 
-    document.getElementById('saveCustomProviderBtn').addEventListener('click', async () => {
-      const baseUrl = document.getElementById('in_CUSTOM_BASE_URL').value.trim();
-      const apiKey = document.getElementById('in_CUSTOM_API_KEY').value.trim();
-      const model = document.getElementById('in_CUSTOM_SELECTED_MODEL').value.trim();
+    document.getElementById('ringAddSubmitBtn').addEventListener('click', async () => {
+      const provider = document.getElementById('ringProvider').value;
+      const label = document.getElementById('ringLabel').value.trim();
+      const baseUrl = document.getElementById('ringCustomBaseUrl').value.trim();
+      const model = document.getElementById('ringModelInput').value.trim();
+      const apiKey = document.getElementById('ringApiKey').value.trim();
       try {
-        await api('/api/web-admin/custom-provider/save', {
+        await api('/api/web-admin/key-ring', {
           method: 'POST',
-          body: JSON.stringify({ base_url: baseUrl, api_key: apiKey, model }),
+          body: JSON.stringify({ provider, label, base_url: baseUrl, model, api_key: apiKey }),
         });
-        document.getElementById('in_CUSTOM_API_KEY').value = '';
-        showNotice('سرویس سوم‌شخص و مدل اصلی (' + model + ') با موفقیت در دیتابیس D1 فعال شد!', false);
-        await loadDashboard();
-      } catch (err) {
-        showNotice(err.message, true);
-      }
-    });
-
-    document.getElementById('disableCustomProviderBtn').addEventListener('click', async () => {
-      try {
-        await api('/api/web-admin/custom-provider/disable', { method: 'POST' });
-        showNotice('سرویس سوم‌شخص غیرفعال شد و ربات به حالت پیش‌فرض بازگشت.', false);
+        document.getElementById('ringApiKey').value = '';
+        document.getElementById('ringLabel').value = '';
+        showNotice('کلید جدید با موفقیت به حلقه اضافه شد!', false);
         await loadDashboard();
       } catch (err) {
         showNotice(err.message, true);

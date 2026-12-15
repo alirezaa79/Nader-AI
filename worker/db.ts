@@ -1,4 +1,4 @@
-import { AppRow, D1Database, MemoryRow, MessageRow, SettingRow, UserRow } from './types';
+import { AppRow, D1Database, MemoryRow, MessageRow, ProviderKeyRow, SettingRow, UserRow } from './types';
 
 export function getUtcDateString(): string {
   return new Date().toISOString().slice(0, 10);
@@ -9,6 +9,15 @@ export async function ensureCoreTables(db: D1Database): Promise<void> {
     await db
       .prepare(
         "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')))"
+      )
+      .run();
+  } catch {
+    // Ignore if already present
+  }
+  try {
+    await db
+      .prepare(
+        "CREATE TABLE IF NOT EXISTS provider_keys (id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', base_url TEXT NOT NULL, model TEXT NOT NULL, encrypted_key TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, is_enabled INTEGER NOT NULL DEFAULT 1, cooldown_until INTEGER NOT NULL DEFAULT 0, fail_count INTEGER NOT NULL DEFAULT 0, success_count INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')))"
       )
       .run();
   } catch {
@@ -378,4 +387,123 @@ export async function setUserBanned(db: D1Database, chatId: number, banned: bool
     .prepare("UPDATE users SET is_banned = ?, updated_at = datetime('now') WHERE chat_id = ?")
     .bind(banned ? 1 : 0, chatId)
     .run();
+}
+
+export async function listProviderKeys(db: D1Database, onlyEnabled = false): Promise<ProviderKeyRow[]> {
+  await ensureCoreTables(db);
+  try {
+    const query = onlyEnabled
+      ? 'SELECT * FROM provider_keys WHERE is_enabled = 1 ORDER BY priority ASC, created_at ASC'
+      : 'SELECT * FROM provider_keys ORDER BY priority ASC, created_at ASC';
+    const res = await db.prepare(query).all<ProviderKeyRow>();
+    return res.results ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function addProviderKey(
+  db: D1Database,
+  params: {
+    id: string;
+    provider: string;
+    label: string;
+    baseUrl: string;
+    model: string;
+    encryptedKey: string;
+  }
+): Promise<void> {
+  await ensureCoreTables(db);
+  const maxRow = await db
+    .prepare('SELECT COALESCE(MAX(priority), -1) as max_p FROM provider_keys')
+    .first<{ max_p: number }>();
+  const nextPriority = (maxRow?.max_p ?? -1) + 1;
+  await db
+    .prepare(
+      'INSERT INTO provider_keys (id, provider, label, base_url, model, encrypted_key, priority, is_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, 1)'
+    )
+    .bind(
+      params.id,
+      params.provider,
+      params.label,
+      params.baseUrl,
+      params.model,
+      params.encryptedKey,
+      nextPriority
+    )
+    .run();
+}
+
+export async function deleteProviderKey(db: D1Database, id: string): Promise<void> {
+  await ensureCoreTables(db);
+  await db.prepare('DELETE FROM provider_keys WHERE id = ?').bind(id).run();
+}
+
+export async function setProviderKeyEnabled(db: D1Database, id: string, enabled: boolean): Promise<void> {
+  await ensureCoreTables(db);
+  await db
+    .prepare('UPDATE provider_keys SET is_enabled = ? WHERE id = ?')
+    .bind(enabled ? 1 : 0, id)
+    .run();
+}
+
+export async function resetProviderKeyCooldown(db: D1Database, id: string): Promise<void> {
+  await ensureCoreTables(db);
+  await db
+    .prepare("UPDATE provider_keys SET cooldown_until = 0, fail_count = 0, last_error = '' WHERE id = ?")
+    .bind(id)
+    .run();
+}
+
+export async function moveProviderKey(
+  db: D1Database,
+  id: string,
+  direction: 'up' | 'down'
+): Promise<void> {
+  const all = await listProviderKeys(db, false);
+  const idx = all.findIndex((k) => k.id === id);
+  if (idx === -1) return;
+  const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (swapIdx < 0 || swapIdx >= all.length) return;
+  const reordered = [...all];
+  const temp = reordered[idx];
+  reordered[idx] = reordered[swapIdx];
+  reordered[swapIdx] = temp;
+  for (let i = 0; i < reordered.length; i++) {
+    await db
+      .prepare('UPDATE provider_keys SET priority = ? WHERE id = ?')
+      .bind(i, reordered[i].id)
+      .run();
+  }
+}
+
+export async function recordProviderKeySuccess(db: D1Database, id: string): Promise<void> {
+  try {
+    await db
+      .prepare(
+        "UPDATE provider_keys SET success_count = success_count + 1, fail_count = 0, cooldown_until = 0, last_error = '' WHERE id = ?"
+      )
+      .bind(id)
+      .run();
+  } catch {
+    // ignore telemetry write error
+  }
+}
+
+export async function recordProviderKeyFailure(
+  db: D1Database,
+  id: string,
+  cooldownUntil: number,
+  lastError: string
+): Promise<void> {
+  try {
+    await db
+      .prepare(
+        'UPDATE provider_keys SET fail_count = fail_count + 1, cooldown_until = ?, last_error = ? WHERE id = ?'
+      )
+      .bind(cooldownUntil, lastError.slice(0, 240), id)
+      .run();
+  } catch {
+    // ignore telemetry write error
+  }
 }

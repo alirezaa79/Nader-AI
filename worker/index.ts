@@ -13,6 +13,7 @@ import {
   verifyTelegramInitData,
 } from './crypto';
 import {
+  addProviderKey,
   appendMessage,
   clearAllMemories,
   clearMessages,
@@ -20,6 +21,7 @@ import {
   deleteDynamicSetting,
   deleteMemory,
   deleteMemoryById,
+  deleteProviderKey,
   deleteWebApp,
   deleteWebAppById,
   ensureCoreTables,
@@ -34,18 +36,27 @@ import {
   listAllMemories,
   listAllUsers,
   listMemories,
+  listProviderKeys,
   listUserApps,
+  moveProviderKey,
+  recordProviderKeyFailure,
+  recordProviderKeySuccess,
+  resetProviderKeyCooldown,
   resetUserDailyCount,
   saveUserEncryptedKey,
   setDynamicSetting,
+  setProviderKeyEnabled,
   setUserBanned,
   updateUserModel,
 } from './db';
 import {
+  BUILT_IN_PROVIDERS,
   detectProviderFromKey,
   fetchCustomProviderModels,
+  getProviderPreset,
   isValidByokKeyFormat,
   runAgentCompletion,
+  runKeyRingCompletion,
   validateAndNormalizeBaseUrl,
 } from './openrouter';
 import { renderMiniAppHtml } from './panel';
@@ -234,7 +245,17 @@ async function handleCommand(
     case '/status': {
       const modeLabel = admin ? 'ادمین (نامحدود)' : byok ? 'BYOK اختصاصی (نامحدود)' : 'رایگان';
       const remaining = admin || byok ? 'نامحدود' : `${Math.max(0, freeLimit - user.daily_count)} از ${freeLimit}`;
-      const activeModel = (byok || admin) && user.model ? user.model : defaultModel;
+      const ringKeys = !byok ? await listProviderKeys(env.DB, true) : [];
+      const nowSec = Math.floor(Date.now() / 1000);
+      const activeRingKey = ringKeys.find((k) => k.cooldown_until <= nowSec) ?? ringKeys[0];
+      const activeModel =
+        byok && user.model
+          ? user.model
+          : activeRingKey
+            ? `${activeRingKey.model} (حلقه ${ringKeys.length} کلید)`
+            : admin && user.model
+              ? user.model
+              : defaultModel;
       await sendMessage(
         env.BOT_TOKEN,
         chatId,
@@ -516,30 +537,6 @@ async function processUpdate(update: TelegramUpdate, env: Env, workerOrigin: str
 
   if (!storedUserText) return;
 
-  const useCustomProvider =
-    !byok &&
-    env.ACTIVE_PROVIDER_MODE === 'custom' &&
-    Boolean(env.CUSTOM_API_BASE_URL) &&
-    Boolean(env.CUSTOM_API_KEY);
-
-  const apiKey =
-    byok && user.encrypted_key
-      ? await decryptSecret(user.encrypted_key, env.ENCRYPTION_SECRET)
-      : useCustomProvider
-        ? env.CUSTOM_API_KEY
-        : env.DEFAULT_OPENROUTER_KEY;
-
-  const customBaseUrl = useCustomProvider ? env.CUSTOM_API_BASE_URL : undefined;
-
-  const defaultModel = await resolveDefaultModel(env);
-  const model =
-    byok && user.model
-      ? user.model
-      : useCustomProvider
-        ? defaultModel
-        : admin && user.model
-          ? user.model
-          : defaultModel;
   const history = await getRecentMessages(env.DB, chatId, 12);
   const memories = await listMemories(env.DB, chatId, 20);
 
@@ -553,15 +550,70 @@ async function processUpdate(update: TelegramUpdate, env: Env, workerOrigin: str
   };
 
   try {
-    const reply = await runAgentCompletion({
-      apiKey,
-      customBaseUrl,
-      model,
-      history,
-      userContent,
-      memories,
-      toolCtx,
-    });
+    let reply: string;
+    const enabledRingRows = !byok ? await listProviderKeys(env.DB, true) : [];
+
+    if (!byok && enabledRingRows.length > 0) {
+      const settings = await getAllDynamicSettings(env.DB);
+      const candidates = await Promise.all(
+        enabledRingRows.map(async (row) => ({
+          id: row.id,
+          provider: row.provider,
+          label: row.label,
+          baseUrl: row.base_url,
+          model: row.model,
+          apiKey: await decryptDynamicSecret(row.encrypted_key, env, settings),
+          cooldownUntil: row.cooldown_until,
+          failCount: row.fail_count,
+        }))
+      );
+
+      reply = await runKeyRingCompletion({
+        candidates,
+        history,
+        userContent,
+        memories,
+        toolCtx,
+        onSuccess: async (id) => recordProviderKeySuccess(env.DB, id),
+        onFailure: async (id, cooldownUntil, errMsg) =>
+          recordProviderKeyFailure(env.DB, id, cooldownUntil, errMsg),
+      });
+    } else {
+      const useCustomProvider =
+        !byok &&
+        env.ACTIVE_PROVIDER_MODE === 'custom' &&
+        Boolean(env.CUSTOM_API_BASE_URL) &&
+        Boolean(env.CUSTOM_API_KEY);
+
+      const apiKey =
+        byok && user.encrypted_key
+          ? await decryptSecret(user.encrypted_key, env.ENCRYPTION_SECRET)
+          : useCustomProvider
+            ? env.CUSTOM_API_KEY
+            : env.DEFAULT_OPENROUTER_KEY;
+
+      const customBaseUrl = useCustomProvider ? env.CUSTOM_API_BASE_URL : undefined;
+
+      const defaultModel = await resolveDefaultModel(env);
+      const model =
+        byok && user.model
+          ? user.model
+          : useCustomProvider
+            ? defaultModel
+            : admin && user.model
+              ? user.model
+              : defaultModel;
+
+      reply = await runAgentCompletion({
+        apiKey,
+        customBaseUrl,
+        model,
+        history,
+        userContent,
+        memories,
+        toolCtx,
+      });
+    }
 
     await appendMessage(env.DB, chatId, 'user', storedUserText);
     await appendMessage(env.DB, chatId, 'assistant', reply);
@@ -1002,6 +1054,120 @@ async function handleWebAdminApi(
       await setDynamicSetting(env.DB, 'ACTIVE_PROVIDER_MODE', 'default');
       await setDynamicSetting(env.DB, 'DEFAULT_MODEL', '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
       return noStoreJson({ ok: true });
+    }
+
+    if (url.pathname === '/api/web-admin/key-ring' && request.method === 'GET') {
+      const rows = await listProviderKeys(env.DB, false);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const keys = await Promise.all(
+        rows.map(async (row) => {
+          const plain = await decryptDynamicSecret(row.encrypted_key, env, settings);
+          const preset = getProviderPreset(row.provider);
+          return {
+            id: row.id,
+            provider: row.provider,
+            provider_label: preset?.label || row.provider,
+            label: row.label,
+            base_url: row.base_url,
+            model: row.model,
+            key_masked: plain ? maskApiKey(plain) : '****',
+            priority: row.priority,
+            is_enabled: row.is_enabled === 1,
+            cooldown_remaining: Math.max(0, row.cooldown_until - nowSec),
+            fail_count: row.fail_count,
+            success_count: row.success_count,
+            last_error: row.last_error,
+          };
+        })
+      );
+      return noStoreJson({ providers: BUILT_IN_PROVIDERS, keys });
+    }
+
+    if (url.pathname === '/api/web-admin/key-ring' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        provider?: string;
+        label?: string;
+        base_url?: string;
+        model?: string;
+        api_key?: string;
+      };
+
+      const masterKey = getMasterSecret(env, settings);
+      if (!masterKey) {
+        return noStoreJson({ error: 'کلید رمزنگاری سرور یافت نشد.' }, 500);
+      }
+
+      const providerId = typeof body.provider === 'string' ? body.provider.trim() : '';
+      const preset = getProviderPreset(providerId);
+      if (!preset) {
+        return noStoreJson({ error: 'سرویس‌دهنده انتخاب‌شده معتبر نیست.' }, 400);
+      }
+
+      const rawBaseUrl = preset.isCustom
+        ? typeof body.base_url === 'string'
+          ? body.base_url.trim()
+          : ''
+        : preset.baseUrl;
+      const checked = validateAndNormalizeBaseUrl(rawBaseUrl);
+      if (!checked.ok) {
+        return noStoreJson({ error: checked.error }, 400);
+      }
+
+      const model = typeof body.model === 'string' ? body.model.trim() : '';
+      if (!model || model.length > 200) {
+        return noStoreJson({ error: 'لطفاً یک مدل معتبر انتخاب یا وارد کنید.' }, 400);
+      }
+
+      const apiKey = typeof body.api_key === 'string' ? body.api_key.trim() : '';
+      if (apiKey.length < 8) {
+        return noStoreJson({ error: 'لطفاً API Key معتبر وارد کنید.' }, 400);
+      }
+
+      const label = (typeof body.label === 'string' ? body.label.trim() : '').slice(0, 60);
+      const encryptedKey = await encryptSecret(apiKey, masterKey);
+      const id = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+
+      await addProviderKey(env.DB, {
+        id,
+        provider: preset.id,
+        label,
+        baseUrl: checked.baseUrl,
+        model,
+        encryptedKey,
+      });
+
+      return noStoreJson({ ok: true, id });
+    }
+
+    if (url.pathname === '/api/web-admin/key-ring/action' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        id?: string;
+        action?: string;
+        is_enabled?: boolean;
+      };
+      const id = typeof body.id === 'string' ? body.id.trim() : '';
+      if (!id) {
+        return noStoreJson({ error: 'شناسه کلید نامعتبر است.' }, 400);
+      }
+      switch (body.action) {
+        case 'delete':
+          await deleteProviderKey(env.DB, id);
+          return noStoreJson({ ok: true });
+        case 'toggle':
+          await setProviderKeyEnabled(env.DB, id, Boolean(body.is_enabled));
+          return noStoreJson({ ok: true });
+        case 'reset_cooldown':
+          await resetProviderKeyCooldown(env.DB, id);
+          return noStoreJson({ ok: true });
+        case 'move_up':
+          await moveProviderKey(env.DB, id, 'up');
+          return noStoreJson({ ok: true });
+        case 'move_down':
+          await moveProviderKey(env.DB, id, 'down');
+          return noStoreJson({ ok: true });
+        default:
+          return noStoreJson({ error: 'عملیات نامعتبر است.' }, 400);
+      }
     }
 
     if (url.pathname === '/api/web-admin/set-webhook' && request.method === 'POST') {

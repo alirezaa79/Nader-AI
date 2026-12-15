@@ -3,6 +3,146 @@ import { MemoryRow, MessageRow, OpenRouterContentPart, OpenRouterMessage, ToolCo
 
 export type ProviderKind = 'openrouter' | 'gemini' | 'groq' | 'openai' | 'custom' | 'workers-ai';
 
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  baseUrl: string;
+  keyHint: string;
+  isCustom?: boolean;
+  models: Array<{ id: string; label: string }>;
+}
+
+export const BUILT_IN_PROVIDERS: ProviderPreset[] = [
+  {
+    id: 'google',
+    label: 'Google Gemini (گوگل جمینای)',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    keyHint: 'AIzaSy...',
+    models: [
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (سریع و هوشمند)' },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (قدرتمند)' },
+      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite (سبک و پرظرفیت)' },
+      { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
+    ],
+  },
+  {
+    id: 'groq',
+    label: 'Groq (گراک - بسیار سریع)',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    keyHint: 'gsk_...',
+    models: [
+      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile' },
+      { id: 'meta-llama/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout 17B' },
+      { id: 'qwen/qwen3-32b', label: 'Qwen 3 32B' },
+      { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant' },
+    ],
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter (اوپن‌روتر)',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    keyHint: 'sk-or-v1-...',
+    models: [
+      { id: 'openrouter/free', label: 'OpenRouter Free (خودکار رایگان)' },
+      { id: 'google/gemini-2.5-flash', label: 'Google Gemini 2.5 Flash' },
+      { id: 'anthropic/claude-3.5-sonnet', label: 'Claude 3.5 Sonnet' },
+      { id: 'openai/gpt-4o-mini', label: 'OpenAI GPT-4o Mini' },
+      { id: 'deepseek/deepseek-chat-v3-0324:free', label: 'DeepSeek V3 (Free)' },
+    ],
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI (چت‌جی‌پی‌تی)',
+    baseUrl: 'https://api.openai.com/v1',
+    keyHint: 'sk-...',
+    models: [
+      { id: 'gpt-4o-mini', label: 'GPT-4o Mini' },
+      { id: 'gpt-4.1-mini', label: 'GPT-4.1 Mini' },
+      { id: 'gpt-4o', label: 'GPT-4o' },
+      { id: 'o4-mini', label: 'o4-mini' },
+    ],
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek (دیپ‌سیک)',
+    baseUrl: 'https://api.deepseek.com/v1',
+    keyHint: 'sk-...',
+    models: [
+      { id: 'deepseek-chat', label: 'DeepSeek V3 (Chat)' },
+      { id: 'deepseek-reasoner', label: 'DeepSeek R1 (Reasoner)' },
+    ],
+  },
+  {
+    id: 'cerebras',
+    label: 'Cerebras (سربراس - فوق‌سریع)',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    keyHint: 'csk-...',
+    models: [
+      { id: 'llama-3.3-70b', label: 'Llama 3.3 70B' },
+      { id: 'qwen-3-32b', label: 'Qwen 3 32B' },
+      { id: 'llama3.1-8b', label: 'Llama 3.1 8B' },
+    ],
+  },
+  {
+    id: 'mistral',
+    label: 'Mistral AI (میسترال)',
+    baseUrl: 'https://api.mistral.ai/v1',
+    keyHint: 'کلید API میسترال',
+    models: [
+      { id: 'mistral-small-latest', label: 'Mistral Small Latest' },
+      { id: 'mistral-large-latest', label: 'Mistral Large Latest' },
+      { id: 'codestral-latest', label: 'Codestral Latest' },
+    ],
+  },
+  {
+    id: 'together',
+    label: 'Together AI',
+    baseUrl: 'https://api.together.xyz/v1',
+    keyHint: 'کلید API توگدر',
+    models: [
+      { id: 'meta-llama/Llama-3.3-70B-Instruct-Turbo', label: 'Llama 3.3 70B Turbo' },
+      { id: 'deepseek-ai/DeepSeek-V3', label: 'DeepSeek V3' },
+      { id: 'Qwen/Qwen2.5-72B-Instruct-Turbo', label: 'Qwen 2.5 72B Turbo' },
+    ],
+  },
+  {
+    id: 'avalai',
+    label: 'AvalAI (آوال‌ای‌آی)',
+    baseUrl: 'https://api.avalai.ir/v1',
+    keyHint: 'aa-...',
+    models: [
+      { id: 'gpt-4o-mini', label: 'GPT-4o Mini' },
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+      { id: 'claude-3-5-sonnet-20241022', label: 'Claude 3.5 Sonnet' },
+      { id: 'deepseek-chat', label: 'DeepSeek Chat' },
+    ],
+  },
+  {
+    id: 'custom',
+    label: 'سایر سایت‌ها / سرویس‌دهنده دلخواه (لینک HTTPS)',
+    baseUrl: '',
+    keyHint: 'API Key سایت دلخواه',
+    isCustom: true,
+    models: [],
+  },
+];
+
+export function getProviderPreset(id: string): ProviderPreset | undefined {
+  return BUILT_IN_PROVIDERS.find((p) => p.id === id);
+}
+
+export class ProviderRequestError extends Error {
+  status: number;
+  retryAfterSec?: number;
+
+  constructor(message: string, status = 500, retryAfterSec?: number) {
+    super(message);
+    this.name = 'ProviderRequestError';
+    this.status = status;
+    this.retryAfterSec = retryAfterSec;
+  }
+}
+
 const PRIVATE_OR_LOCAL_HOST_RE =
   /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|0\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\.\d+\.\d+)$/i;
 
@@ -300,8 +440,9 @@ export async function runAgentCompletion(params: {
   userContent: string | OpenRouterContentPart[];
   memories: MemoryRow[];
   toolCtx: ToolContext;
+  throwOnFailure?: boolean;
 }): Promise<string> {
-  const { apiKey, customBaseUrl, model, history, userContent, memories, toolCtx } = params;
+  const { apiKey, customBaseUrl, model, history, userContent, memories, toolCtx, throwOnFailure } = params;
 
   let systemPrompt =
     'You are a helpful, concise, friendly AI assistant inside Telegram. Always reply in natural Persian (Farsi) unless the user explicitly writes in another language. ' +
@@ -408,7 +549,10 @@ export async function runAgentCompletion(params: {
       try {
         data = JSON.parse(rawText) as OpenAICompatResponse;
       } catch {
-        throw new Error(`${providerInfo.labelFa} پاسخ غیرمعتبر (HTTP ${res.status}) برگرداند.`);
+        throw new ProviderRequestError(
+          `${providerInfo.labelFa} پاسخ غیرمعتبر (HTTP ${res.status}) برگرداند.`,
+          res.status
+        );
       }
 
       if (!res.ok || data.error) {
@@ -418,11 +562,21 @@ export async function runAgentCompletion(params: {
           step--;
           continue;
         }
-        throw new Error(data.error?.message || `${providerInfo.labelFa} HTTP ${res.status}`);
+        const retryHeader = res.headers.get('Retry-After');
+        const parsedRetry = retryHeader ? Number(retryHeader) : NaN;
+        const retryAfterSec =
+          Number.isFinite(parsedRetry) && parsedRetry > 0
+            ? Math.min(Math.max(Math.round(parsedRetry), 30), 3600)
+            : undefined;
+        throw new ProviderRequestError(
+          data.error?.message || `${providerInfo.labelFa} HTTP ${res.status}`,
+          res.status,
+          retryAfterSec
+        );
       }
 
       const assistantMsg = data.choices?.[0]?.message;
-      if (!assistantMsg) throw new Error(`Empty response from ${providerInfo.labelFa}`);
+      if (!assistantMsg) throw new ProviderRequestError(`Empty response from ${providerInfo.labelFa}`, 502);
 
       if (assistantMsg.tool_calls && assistantMsg.tool_calls.length > 0) {
         messages.push({
@@ -448,6 +602,9 @@ export async function runAgentCompletion(params: {
 
     return 'تعداد مراحل پردازش ابزارها به حداکثر رسید. لطفاً دوباره تلاش کنید.';
   } catch (err) {
+    if (throwOnFailure) {
+      throw err;
+    }
     // Show real error to admin/BYOK or when custom provider fails for admin; fall back to Workers AI for free non-admin users
     if (!toolCtx.isByok && !toolCtx.isAdmin) {
       return runWorkersAiFallback({
@@ -460,4 +617,116 @@ export async function runAgentCompletion(params: {
     }
     throw err;
   }
+}
+
+export interface KeyRingCandidate {
+  id: string;
+  provider: string;
+  label: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  cooldownUntil: number;
+  failCount: number;
+}
+
+function computeCooldownSeconds(err: unknown, prevFailCount: number): number {
+  const status = err instanceof ProviderRequestError ? err.status : 500;
+  const retryAfter = err instanceof ProviderRequestError ? err.retryAfterSec : undefined;
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+
+  if (retryAfter) return retryAfter;
+
+  if (
+    status === 402 ||
+    msg.includes('insufficient') ||
+    msg.includes('credit') ||
+    msg.includes('billing') ||
+    msg.includes('daily limit') ||
+    msg.includes('quota exceeded')
+  ) {
+    return 1800; // 30 minutes
+  }
+
+  if (
+    status === 429 ||
+    status === 529 ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('overloaded')
+  ) {
+    const multiplier = Math.min(Math.max(prevFailCount + 1, 1), 5);
+    return 180 * multiplier; // 3m -> 6m -> 9m -> 12m -> 15m
+  }
+
+  if (status === 401 || status === 403 || msg.includes('invalid api key') || msg.includes('unauthorized')) {
+    return 900; // 15 minutes
+  }
+
+  return 60; // Short 1-minute cooldown on transient 5xx/network errors
+}
+
+export async function runKeyRingCompletion(params: {
+  candidates: KeyRingCandidate[];
+  history: MessageRow[];
+  userContent: string | OpenRouterContentPart[];
+  memories: MemoryRow[];
+  toolCtx: ToolContext;
+  onSuccess: (id: string) => Promise<void>;
+  onFailure: (id: string, cooldownUntil: number, errorMessage: string) => Promise<void>;
+}): Promise<string> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const ready = params.candidates.filter((c) => c.cooldownUntil <= nowSec && Boolean(c.apiKey));
+  const cooling = params.candidates
+    .filter((c) => c.cooldownUntil > nowSec && Boolean(c.apiKey))
+    .sort((a, b) => a.cooldownUntil - b.cooldownUntil);
+
+  // Try all ready keys in priority order first; if all fail, try cooled-down keys as last resort
+  const orderedQueue = [...ready, ...cooling];
+  let lastError = 'هیچ کلید فعالی در حلقه پاسخ نداد.';
+
+  for (const slot of orderedQueue) {
+    try {
+      const reply = await runAgentCompletion({
+        apiKey: slot.apiKey,
+        customBaseUrl: slot.baseUrl,
+        model: slot.model,
+        history: params.history,
+        userContent: params.userContent,
+        memories: params.memories,
+        toolCtx: params.toolCtx,
+        throwOnFailure: true,
+      });
+      await params.onSuccess(slot.id);
+      return reply;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطای نامشخص';
+      lastError = `${slot.label || slot.provider} (${slot.model}): ${msg}`;
+      const cooldownSec = computeCooldownSeconds(err, slot.failCount);
+      const cooldownUntil = Math.floor(Date.now() / 1000) + cooldownSec;
+      await params.onFailure(slot.id, cooldownUntil, msg);
+    }
+  }
+
+  // Ultimate fallback to free Cloudflare Workers AI so the bot stays alive even if every key hits limit
+  const fallbackReply = await runAgentCompletion({
+    apiKey: '',
+    model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    history: params.history,
+    userContent: params.userContent,
+    memories: params.memories,
+    toolCtx: params.toolCtx,
+  });
+
+  if (params.toolCtx.isAdmin) {
+    const safeErr = lastError
+      .slice(0, 120)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    return `<i>⚠️ تمام کلیدهای حلقه به لیمیت یا خطا خوردند (${safeErr}). پاسخ با هوش مصنوعی رایگان کلادفلر تولید شد:</i>\n\n${fallbackReply}`;
+  }
+  return fallbackReply;
 }
