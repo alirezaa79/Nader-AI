@@ -1,0 +1,6 @@
+{
+  "name": "Cloudflare Telegram Agent Studio",
+  "description": "5-Phase Cloudflare Workers + D1 + OpenRouter BYOK Telegram AI Agent Builder, Deployment Configurator, and Live Simulator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
