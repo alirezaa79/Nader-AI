@@ -49,8 +49,8 @@ export async function decryptSecret(cipherText: string, secret: string): Promise
 }
 
 export function maskApiKey(key: string): string {
-  if (key.length <= 12) return 'sk-or-***';
-  return `${key.slice(0, 8)}...${key.slice(-4)}`;
+  if (key.length <= 10) return '****';
+  return `${key.slice(0, 6)}...${key.slice(-4)}`;
 }
 
 export async function verifyTelegramInitData(

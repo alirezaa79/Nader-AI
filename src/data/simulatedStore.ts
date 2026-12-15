@@ -311,20 +311,30 @@ export function runDeterministicSlashCommand(params: {
     }
 
     case '/setkey': {
-      if (!arg.startsWith('sk-or-') || arg.length < 14) {
+      const valid =
+        arg.length >= 14 &&
+        (arg.startsWith('sk-or-') || arg.startsWith('AIza') || arg.startsWith('gsk_') || arg.startsWith('sk-'));
+      if (!valid) {
         return {
           handled: true,
           nextStore,
           deleteUserMessage: true,
           botReplies: [
             {
-              content: 'فرمت کلید معتبر نیست (باید با sk-or- شروع شود). پیام شما برای امنیت حذف شد.',
+              content: 'فرمت کلید معتبر نیست (AIza / gsk_ / sk-or- / sk-). پیام شما برای امنیت حذف شد.',
             },
           ],
         };
       }
       user.tier = 'byok';
-      user.key_masked = `${arg.slice(0, 8)}...${arg.slice(-4)}`;
+      user.key_masked = `${arg.slice(0, 6)}...${arg.slice(-4)}`;
+      const providerLabel = arg.startsWith('AIza')
+        ? 'Google Gemini'
+        : arg.startsWith('gsk_')
+          ? 'Groq'
+          : arg.startsWith('sk-or-')
+            ? 'OpenRouter'
+            : 'OpenAI';
       return {
         handled: true,
         nextStore,
@@ -332,7 +342,7 @@ export function runDeterministicSlashCommand(params: {
         botReplies: [
           {
             content:
-              'کلید شما با رمزنگاری AES-GCM ذخیره شد و پیام قبلی برای امنیت حذف گردید. دسترسی نامحدود و دستور /model فعال شد.',
+              `کلید ${providerLabel} شما با رمزنگاری AES-GCM ذخیره شد و پیام قبلی برای امنیت حذف گردید. دسترسی نامحدود و دستور /model فعال شد.`,
           },
         ],
       };

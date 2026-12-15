@@ -61,15 +61,21 @@ export const MiniAppView: React.FC<MiniAppViewProps> = ({
 
   const handleSaveKey = () => {
     const trimmed = apiKeyInput.trim();
-    if (!trimmed.startsWith('sk-or-') || trimmed.length < 12) {
-      notify('فرمت کلید معتبر نیست (باید با sk-or- شروع شود)');
+    const valid =
+      trimmed.length >= 12 &&
+      (trimmed.startsWith('sk-or-') ||
+        trimmed.startsWith('AIza') ||
+        trimmed.startsWith('gsk_') ||
+        trimmed.startsWith('sk-'));
+    if (!valid) {
+      notify('فرمت کلید معتبر نیست (AIza / gsk_ / sk-or- / sk-)');
       return;
     }
     const next = structuredClone(store);
     const u = next.users.find((x) => x.chat_id === chatId);
     if (u) {
       u.tier = 'byok';
-      u.key_masked = `${trimmed.slice(0, 8)}...${trimmed.slice(-4)}`;
+      u.key_masked = `${trimmed.slice(0, 6)}...${trimmed.slice(-4)}`;
     }
     setApiKeyInput('');
     onUpdateStore(next);

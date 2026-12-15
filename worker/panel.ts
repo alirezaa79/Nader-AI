@@ -93,9 +93,9 @@ const PANEL_HTML = `<!doctype html>
         <div class="progress-track"><div class="progress-fill" id="quotaBar" style="width:0%"></div></div>
       </div>
       <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;" />
-      <div class="card-title">کلید اختصاصی OpenRouter (BYOK)</div>
+      <div class="card-title">کلید اختصاصی هوش مصنوعی (BYOK)</div>
       <div class="item-meta" id="keyStatusText">کلیدی ثبت نشده است (حالت رایگان)</div>
-      <input type="password" id="apiKeyInput" placeholder="sk-or-v1-..." dir="ltr" />
+      <input type="password" id="apiKeyInput" placeholder="AIza... / gsk_... / sk-or-... / sk-..." dir="ltr" />
       <div style="display:flex;gap:8px;">
         <button class="btn btn-primary" style="flex:1;" id="saveKeyBtn">ذخیره امن کلید</button>
         <button class="btn btn-danger hidden" id="deleteKeyBtn">حذف کلید</button>
@@ -278,7 +278,8 @@ const PANEL_HTML = `<!doctype html>
     document.getElementById('modelSearch').addEventListener('input', renderModels);
     document.getElementById('saveKeyBtn').addEventListener('click', async () => {
       const key = document.getElementById('apiKeyInput').value.trim();
-      if (!key.startsWith('sk-or-')) return showToast('فرمت کلید معتبر نیست');
+      const valid = key.length >= 20 && (key.startsWith('sk-or-') || key.startsWith('AIza') || key.startsWith('gsk_') || key.startsWith('sk-'));
+      if (!valid) return showToast('فرمت کلید معتبر نیست (AIza / gsk_ / sk-or- / sk-)');
       try { await api('/api/settings', { method: 'POST', body: JSON.stringify({ openrouter_key: key }) }); document.getElementById('apiKeyInput').value = ''; showToast('کلید با رمزنگاری AES-GCM ذخیره شد'); await refreshAll(); }
       catch (e) { showToast(e.message); }
     });

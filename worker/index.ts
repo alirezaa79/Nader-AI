@@ -19,7 +19,7 @@ import {
   setUserBanned,
   updateUserModel,
 } from './db';
-import { runAgentCompletion } from './openrouter';
+import { detectProviderFromKey, isValidByokKeyFormat, runAgentCompletion } from './openrouter';
 import { renderMiniAppHtml } from './panel';
 import {
   answerCallbackQuery,
@@ -39,11 +39,12 @@ import {
 } from './types';
 
 const POPULAR_MODELS = [
-  { id: 'openrouter/free', label: 'OpenRouter Free (رایگان)' },
-  { id: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
-  { id: 'anthropic/claude-3.5-sonnet', label: 'Claude 3.5 Sonnet' },
-  { id: 'openai/gpt-4o-mini', label: 'GPT-4o Mini' },
-  { id: 'deepseek/deepseek-chat', label: 'DeepSeek Chat' },
+  { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Cloudflare Workers AI (رایگان بدون کلید)' },
+  { id: 'gemini-2.5-flash', label: 'Google Gemini 2.5 Flash (کلید AIza)' },
+  { id: 'llama-3.3-70b-versatile', label: 'Groq Llama 3.3 70B (کلید gsk_)' },
+  { id: 'gpt-4o-mini', label: 'OpenAI GPT-4o Mini (کلید sk-)' },
+  { id: 'openrouter/free', label: 'OpenRouter Free (کلید sk-or-)' },
+  { id: 'anthropic/claude-3.5-sonnet', label: 'Claude 3.5 Sonnet (OpenRouter)' },
 ];
 
 function escapeHtml(text: string): string {
@@ -57,6 +58,7 @@ function isAdminUser(chatId: number, env: Env): boolean {
 async function resolveDefaultModel(env: Env): Promise<string> {
   const dynamic = await getDynamicSetting(env.DB, 'DEFAULT_MODEL');
   if (dynamic) return dynamic;
+  if (!env.DEFAULT_OPENROUTER_KEY) return '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
   return env.DEFAULT_MODEL || 'openrouter/free';
 }
 
@@ -89,7 +91,7 @@ async function handleCommand(
           'سلام! به ربات دستیار هوشمند خوش آمدید.',
           '',
           `• سهمیه رایگان روزانه: <b>${freeLimit} پیام در روز</b> (بازنشانی خودکار هر نیمه‌شب UTC)`,
-          '• دسترسی نامحدود (BYOK): می‌توانید کلید اختصاصی OpenRouter خود را با دستور <code>/setkey</code> ثبت کنید تا محدودیت برداشته شود و به همه مدل‌ها دسترسی داشته باشید.',
+          '• دسترسی نامحدود (BYOK): می‌توانید کلید اختصاصی خودتان (<b>Gemini</b>، <b>Groq</b>، <b>OpenAI</b> یا <b>OpenRouter</b>) را با دستور <code>/setkey</code> ثبت کنید تا محدودیت روزانه برداشته شود.',
           '',
           'برای مشاهده راهنما دستور <code>/help</code> را بفرستید.',
         ].join('\n'),
@@ -109,7 +111,7 @@ async function handleCommand(
           '<b>راهنمای دستورات ربات:</b>',
           '/status - وضعیت اشتراک و سهمیه امروز',
           '/model - انتخاب مدل (ویژه BYOK و ادمین)',
-          '/setkey &lt;key&gt; - ثبت کلید اختصاصی OpenRouter',
+          '/setkey &lt;key&gt; - ثبت کلید اختصاصی (Gemini / Groq / OpenAI / OpenRouter)',
           '/delkey - حذف کلید و بازگشت به حالت رایگان',
           '/clear - پاک کردن تاریخچه گفتگو',
           '/myapps - لیست وب‌اپ‌ها و بازی‌های ساخته‌شده',
@@ -117,10 +119,12 @@ async function handleCommand(
           '/forgetall - پاک کردن تمام حافظه بلندمدت',
           '/panel - باز کردن مینی‌اپ تنظیمات',
           '',
-          '<b>چطور کلید OpenRouter بگیریم؟</b>',
-          '۱. وارد سایت openrouter.ai شوید و ثبت‌نام کنید.',
-          '۲. از بخش Keys یک API Key بسازید (با <code>sk-or-</code> شروع می‌شود).',
-          '۳. دستور <code>/setkey کلید_شما</code> را بفرستید؛ پیام شما بلافاصله برای امنیت حذف می‌شود.',
+          '<b>کلیدهای پشتیبانی‌شده برای BYOK:</b>',
+          '• <b>Google Gemini:</b> از aistudio.google.com (شروع با <code>AIza</code>)',
+          '• <b>Groq:</b> از console.groq.com (شروع با <code>gsk_</code>)',
+          '• <b>OpenRouter:</b> از openrouter.ai (شروع با <code>sk-or-</code>)',
+          '• <b>OpenAI:</b> شروع با <code>sk-</code>',
+          'کافی است <code>/setkey کلید_شما</code> را بفرستید؛ پیام بلافاصله برای امنیت حذف می‌شود.',
         ].join('\n'),
         { parseMode: 'HTML' }
       );
@@ -182,21 +186,23 @@ async function handleCommand(
     case '/setkey': {
       await deleteMessage(env.BOT_TOKEN, chatId, msg.message_id);
       const key = argText.trim();
-      if (!key.startsWith('sk-or-') || key.length < 20) {
+      if (!isValidByokKeyFormat(key)) {
         await sendMessage(
           env.BOT_TOKEN,
           chatId,
-          'فرمت کلید معتبر نیست. کلید OpenRouter باید با <code>sk-or-</code> شروع شود. پیام قبلی شما برای امنیت حذف شد.',
+          'فرمت کلید معتبر نیست. کلید باید از یکی از سرویس‌های <b>Gemini (AIza...)</b>، <b>Groq (gsk_...)</b>، <b>OpenRouter (sk-or-...)</b> یا <b>OpenAI (sk-...)</b> باشد. پیام قبلی برای امنیت حذف شد.',
           { parseMode: 'HTML' }
         );
         return;
       }
+      const provider = detectProviderFromKey(key);
       const encrypted = await encryptSecret(key, env.ENCRYPTION_SECRET);
       await saveUserEncryptedKey(env.DB, chatId, encrypted);
+      await updateUserModel(env.DB, chatId, provider.defaultModel);
       await sendMessage(
         env.BOT_TOKEN,
         chatId,
-        'کلید شما با رمزنگاری AES-GCM ذخیره شد و پیام قبلی برای امنیت از چت پاک گردید. اکنون دسترسی نامحدود و انتخاب مدل با <code>/model</code> برای شما فعال است.',
+        `کلید <b>${provider.labelFa}</b> شما با رمزنگاری AES-GCM ذخیره شد و پیام قبلی برای امنیت از چت پاک گردید.\nمدل پیش‌فرض روی <code>${escapeHtml(provider.defaultModel)}</code> تنظیم شد و محدودیت روزانه شما برداشته شد.`,
         { parseMode: 'HTML' }
       );
       return;
@@ -358,8 +364,8 @@ async function processUpdate(update: TelegramUpdate, env: Env, workerOrigin: str
         `سهمیه رایگان امروز شما (<b>${freeLimit} پیام</b>) به پایان رسیده است.`,
         'سهمیه شما فردا به‌صورت خودکار ریست می‌شود.',
         '',
-        'برای استفاده نامحدود، می‌توانید کلید رایگان یا اختصاصی خود را از openrouter.ai دریافت کرده و با دستور زیر ثبت کنید:',
-        '<code>/setkey sk-or-...</code>',
+        'برای استفاده نامحدود، می‌توانید کلید رایگان یا اختصاصی خود را از Gemini، Groq، OpenRouter یا OpenAI با دستور زیر ثبت کنید:',
+        '<code>/setkey YOUR_API_KEY</code>',
       ].join('\n'),
       { parseMode: 'HTML' }
     );
@@ -505,11 +511,13 @@ async function handleApiRequest(request: Request, url: URL, env: Env): Promise<R
     }
     if (body.openrouter_key) {
       const key = body.openrouter_key.trim();
-      if (!key.startsWith('sk-or-')) {
-        return Response.json({ error: 'فرمت کلید معتبر نیست' }, { status: 400 });
+      if (!isValidByokKeyFormat(key)) {
+        return Response.json({ error: 'فرمت کلید معتبر نیست (AIza / gsk_ / sk-or- / sk-)' }, { status: 400 });
       }
+      const provider = detectProviderFromKey(key);
       const enc = await encryptSecret(key, env.ENCRYPTION_SECRET);
       await saveUserEncryptedKey(env.DB, chatId, enc);
+      await updateUserModel(env.DB, chatId, provider.defaultModel);
     }
     if (body.model) {
       if (!user.encrypted_key && !admin) {
@@ -521,11 +529,16 @@ async function handleApiRequest(request: Request, url: URL, env: Env): Promise<R
   }
 
   if (url.pathname === '/api/models' && request.method === 'GET') {
+    const builtinModels = POPULAR_MODELS.map((m) => ({ id: m.id, name: m.label }));
     const now = Date.now();
     if (!modelsCache || now - modelsCache.fetchedAt > 5 * 60 * 1000) {
-      const res = await fetch('https://openrouter.ai/api/v1/models');
-      const json = (await res.json()) as { data?: Array<{ id: string; name?: string }> };
-      modelsCache = { fetchedAt: now, data: json.data ?? [] };
+      try {
+        const res = await fetch('https://openrouter.ai/api/v1/models');
+        const json = (await res.json()) as { data?: Array<{ id: string; name?: string }> };
+        modelsCache = { fetchedAt: now, data: [...builtinModels, ...(json.data ?? [])] };
+      } catch {
+        modelsCache = { fetchedAt: now, data: builtinModels };
+      }
     }
     return Response.json({ models: modelsCache.data });
   }
