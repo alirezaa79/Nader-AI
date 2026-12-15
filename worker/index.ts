@@ -79,7 +79,9 @@ import {
 
 const POPULAR_MODELS = [
   { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Cloudflare Workers AI (رایگان بدون کلید)' },
-  { id: 'gemini-2.5-flash', label: 'Google Gemini 2.5 Flash (کلید AIza)' },
+  { id: 'gemini-4-hydrogen', label: 'Google Gemini 4 Flash / Hydrogen (کلید AIza)' },
+  { id: 'gemini-4-neon', label: 'Google Gemini 4 Pro / Neon (کلید AIza)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Google Gemini 3.5 Flash Lite (کلید AIza)' },
   { id: 'llama-3.3-70b-versatile', label: 'Groq Llama 3.3 70B (کلید gsk_)' },
   { id: 'gpt-4o-mini', label: 'OpenAI GPT-4o Mini (کلید sk-)' },
   { id: 'openrouter/free', label: 'OpenRouter Free (کلید sk-or-)' },

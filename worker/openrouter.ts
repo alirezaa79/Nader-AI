@@ -19,10 +19,14 @@ export const BUILT_IN_PROVIDERS: ProviderPreset[] = [
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     keyHint: 'AIzaSy...',
     models: [
-      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (سریع و هوشمند)' },
-      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (قدرتمند)' },
-      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite (سبک و پرظرفیت)' },
-      { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
+      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Flash / Hydrogen (جدیدترین و سریع)' },
+      { id: 'gemini-4-neon', label: 'Gemini 4 Pro / Neon (قدرتمند)' },
+      { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (استدلال عمیق)' },
+      { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (سبک و پرظرفیت)' },
+      { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+      { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview' },
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite' },
     ],
   },
   {
@@ -226,9 +230,14 @@ export async function fetchCustomProviderModels(
         Authorization: `Bearer ${cleanKey}`,
         Accept: 'application/json',
       },
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(15000),
     });
+
+    if (res.status >= 300 && res.status < 400) {
+      lastError = `تغییر مسیر (Redirect ${res.status}) از طرف سرویس‌دهنده مجاز نیست.`;
+      continue;
+    }
 
     const rawText = await res.text();
     let parsed: unknown = null;
@@ -259,20 +268,20 @@ export async function fetchCustomProviderModels(
     const models: Array<{ id: string; label: string }> = [];
     for (const item of list) {
       if (typeof item === 'string' && item.trim()) {
-        const id = item.trim();
+        const id = item.trim().replace(/^models\//, '');
         if (!seen.has(id)) {
           seen.add(id);
           models.push({ id, label: id });
         }
       } else if (item && typeof item === 'object') {
         const rec = item as { id?: unknown; name?: unknown; owned_by?: unknown };
-        const id = typeof rec.id === 'string' ? rec.id.trim() : typeof rec.name === 'string' ? rec.name.trim() : '';
+        const rawId =
+          typeof rec.id === 'string' ? rec.id.trim() : typeof rec.name === 'string' ? rec.name.trim() : '';
+        const id = rawId.replace(/^models\//, '');
         if (id && !seen.has(id)) {
           seen.add(id);
-          const displayName =
-            typeof rec.name === 'string' && rec.name.trim() && rec.name.trim() !== id
-              ? `${rec.name.trim()} (${id})`
-              : id;
+          const cleanName = typeof rec.name === 'string' ? rec.name.trim().replace(/^models\//, '') : '';
+          const displayName = cleanName && cleanName !== id ? `${cleanName} (${id})` : id;
           models.push({ id, label: displayName });
         }
       }
@@ -310,7 +319,7 @@ export function detectProviderFromKey(apiKey: string): {
       provider: 'gemini',
       labelFa: 'Google Gemini',
       endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-      defaultModel: 'gemini-2.5-flash',
+      defaultModel: 'gemini-4-hydrogen',
     };
   }
   if (key.startsWith('gsk_')) {
@@ -541,8 +550,15 @@ export async function runAgentCompletion(params: {
         method: 'POST',
         headers,
         body: JSON.stringify(reqBody),
-        ...(providerInfo.provider === 'custom' ? { redirect: 'error' as RequestRedirect } : {}),
+        ...(providerInfo.provider === 'custom' ? { redirect: 'manual' as RequestRedirect } : {}),
       });
+
+      if (providerInfo.provider === 'custom' && res.status >= 300 && res.status < 400) {
+        throw new ProviderRequestError(
+          `تغییر مسیر (Redirect ${res.status}) از طرف سرویس‌دهنده مجاز نیست.`,
+          res.status
+        );
+      }
 
       const rawText = await res.text();
       let data: OpenAICompatResponse;
