@@ -42,6 +42,9 @@ export interface Env {
   DEFAULT_MODEL: string;
   FREE_DAILY_LIMIT: string;
   FREE_IMAGE_LIMIT?: string;
+  CUSTOM_API_BASE_URL?: string;
+  CUSTOM_API_KEY?: string;
+  ACTIVE_PROVIDER_MODE?: string;
 }
 
 export interface UserRow {

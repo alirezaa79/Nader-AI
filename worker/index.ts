@@ -41,7 +41,13 @@ import {
   setUserBanned,
   updateUserModel,
 } from './db';
-import { detectProviderFromKey, isValidByokKeyFormat, runAgentCompletion } from './openrouter';
+import {
+  detectProviderFromKey,
+  fetchCustomProviderModels,
+  isValidByokKeyFormat,
+  runAgentCompletion,
+  validateAndNormalizeBaseUrl,
+} from './openrouter';
 import { renderMiniAppHtml } from './panel';
 import {
   answerCallbackQuery,
@@ -126,12 +132,13 @@ async function decryptDynamicSecret(
 async function resolveRuntimeEnv(env: Env): Promise<Env> {
   if (!env.DB) return env;
   const settings = await getAllDynamicSettings(env.DB);
-  const [botToken, botSecret, encSecret, defaultKey, tavilyKey] = await Promise.all([
+  const [botToken, botSecret, encSecret, defaultKey, tavilyKey, customApiKey] = await Promise.all([
     decryptDynamicSecret(settings['SEC_BOT_TOKEN'], env, settings),
     decryptDynamicSecret(settings['SEC_BOT_SECRET'], env, settings),
     decryptDynamicSecret(settings['SEC_ENCRYPTION_SECRET'], env, settings),
     decryptDynamicSecret(settings['SEC_DEFAULT_OPENROUTER_KEY'], env, settings),
     decryptDynamicSecret(settings['SEC_TAVILY_API_KEY'], env, settings),
+    decryptDynamicSecret(settings['SEC_CUSTOM_API_KEY'], env, settings),
   ]);
 
   const disableEnvDefaultKey = settings['DISABLE_ENV_DEFAULT_KEY'] === '1';
@@ -149,6 +156,9 @@ async function resolveRuntimeEnv(env: Env): Promise<Env> {
     DEFAULT_MODEL: (settings['DEFAULT_MODEL'] || env.DEFAULT_MODEL || '').trim(),
     FREE_DAILY_LIMIT: (settings['FREE_DAILY_LIMIT'] || env.FREE_DAILY_LIMIT || '15').trim(),
     FREE_IMAGE_LIMIT: (settings['FREE_IMAGE_LIMIT'] || env.FREE_IMAGE_LIMIT || '3').trim(),
+    CUSTOM_API_BASE_URL: (settings['CUSTOM_API_BASE_URL'] || env.CUSTOM_API_BASE_URL || '').trim(),
+    CUSTOM_API_KEY: (customApiKey || env.CUSTOM_API_KEY || '').trim(),
+    ACTIVE_PROVIDER_MODE: (settings['ACTIVE_PROVIDER_MODE'] || env.ACTIVE_PROVIDER_MODE || 'default').trim(),
   };
 }
 
@@ -506,13 +516,30 @@ async function processUpdate(update: TelegramUpdate, env: Env, workerOrigin: str
 
   if (!storedUserText) return;
 
+  const useCustomProvider =
+    !byok &&
+    env.ACTIVE_PROVIDER_MODE === 'custom' &&
+    Boolean(env.CUSTOM_API_BASE_URL) &&
+    Boolean(env.CUSTOM_API_KEY);
+
   const apiKey =
     byok && user.encrypted_key
       ? await decryptSecret(user.encrypted_key, env.ENCRYPTION_SECRET)
-      : env.DEFAULT_OPENROUTER_KEY;
+      : useCustomProvider
+        ? env.CUSTOM_API_KEY
+        : env.DEFAULT_OPENROUTER_KEY;
+
+  const customBaseUrl = useCustomProvider ? env.CUSTOM_API_BASE_URL : undefined;
 
   const defaultModel = await resolveDefaultModel(env);
-  const model = (byok || admin) && user.model ? user.model : defaultModel;
+  const model =
+    byok && user.model
+      ? user.model
+      : useCustomProvider
+        ? defaultModel
+        : admin && user.model
+          ? user.model
+          : defaultModel;
   const history = await getRecentMessages(env.DB, chatId, 12);
   const memories = await listMemories(env.DB, chatId, 20);
 
@@ -528,6 +555,7 @@ async function processUpdate(update: TelegramUpdate, env: Env, workerOrigin: str
   try {
     const reply = await runAgentCompletion({
       apiKey,
+      customBaseUrl,
       model,
       history,
       userContent,
@@ -819,12 +847,15 @@ async function handleWebAdminApi(
             ? maskApiKey(runtimeEnv.DEFAULT_OPENROUTER_KEY)
             : '',
           TAVILY_API_KEY: runtimeEnv.TAVILY_API_KEY ? maskApiKey(runtimeEnv.TAVILY_API_KEY) : '',
+          CUSTOM_API_KEY: runtimeEnv.CUSTOM_API_KEY ? maskApiKey(runtimeEnv.CUSTOM_API_KEY) : '',
         },
         values: {
           ADMIN_ID: runtimeEnv.ADMIN_ID || '',
           DEFAULT_MODEL: runtimeEnv.DEFAULT_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
           FREE_DAILY_LIMIT: Number(runtimeEnv.FREE_DAILY_LIMIT || '15') || 15,
           FREE_IMAGE_LIMIT: Number(runtimeEnv.FREE_IMAGE_LIMIT || '3') || 3,
+          CUSTOM_API_BASE_URL: runtimeEnv.CUSTOM_API_BASE_URL || '',
+          ACTIVE_PROVIDER_MODE: runtimeEnv.ACTIVE_PROVIDER_MODE || 'default',
         },
       });
     }
@@ -906,6 +937,70 @@ async function handleWebAdminApi(
         await setDynamicSetting(env.DB, 'FREE_IMAGE_LIMIT', String(imgLimit));
       }
 
+      return noStoreJson({ ok: true });
+    }
+
+    if (url.pathname === '/api/web-admin/custom-provider/models' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        base_url?: string;
+        api_key?: string;
+      };
+      const runtimeEnv = await resolveRuntimeEnv(env);
+      const baseUrl = (typeof body.base_url === 'string' ? body.base_url.trim() : '') || runtimeEnv.CUSTOM_API_BASE_URL || '';
+      const apiKey = (typeof body.api_key === 'string' ? body.api_key.trim() : '') || runtimeEnv.CUSTOM_API_KEY || '';
+
+      try {
+        const result = await fetchCustomProviderModels(baseUrl, apiKey);
+        return noStoreJson(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'خطا در دریافت لیست مدل‌ها';
+        return noStoreJson({ error: msg }, 400);
+      }
+    }
+
+    if (url.pathname === '/api/web-admin/custom-provider/save' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        base_url?: string;
+        api_key?: string;
+        model?: string;
+      };
+
+      const masterKey = getMasterSecret(env, settings);
+      if (!masterKey) {
+        return noStoreJson({ error: 'کلید رمزنگاری سرور یافت نشد.' }, 500);
+      }
+
+      const checked = validateAndNormalizeBaseUrl(typeof body.base_url === 'string' ? body.base_url : '');
+      if (!checked.ok) {
+        return noStoreJson({ error: checked.error }, 400);
+      }
+
+      const model = typeof body.model === 'string' ? body.model.trim() : '';
+      if (!model || model.length > 200) {
+        return noStoreJson({ error: 'لطفاً یک مدل معتبر انتخاب یا وارد کنید.' }, 400);
+      }
+
+      const runtimeEnv = await resolveRuntimeEnv(env);
+      const providedKey = typeof body.api_key === 'string' ? body.api_key.trim() : '';
+      if (!providedKey && !runtimeEnv.CUSTOM_API_KEY) {
+        return noStoreJson({ error: 'لطفاً API Key سرویس‌دهنده را وارد کنید.' }, 400);
+      }
+
+      if (providedKey) {
+        const encrypted = await encryptSecret(providedKey, masterKey);
+        await setDynamicSetting(env.DB, 'SEC_CUSTOM_API_KEY', encrypted);
+      }
+
+      await setDynamicSetting(env.DB, 'CUSTOM_API_BASE_URL', checked.baseUrl);
+      await setDynamicSetting(env.DB, 'DEFAULT_MODEL', model);
+      await setDynamicSetting(env.DB, 'ACTIVE_PROVIDER_MODE', 'custom');
+
+      return noStoreJson({ ok: true, base_url: checked.baseUrl, model });
+    }
+
+    if (url.pathname === '/api/web-admin/custom-provider/disable' && request.method === 'POST') {
+      await setDynamicSetting(env.DB, 'ACTIVE_PROVIDER_MODE', 'default');
+      await setDynamicSetting(env.DB, 'DEFAULT_MODEL', '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
       return noStoreJson({ ok: true });
     }
 

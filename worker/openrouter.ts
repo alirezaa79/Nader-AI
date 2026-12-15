@@ -1,7 +1,154 @@
 import { executeTool, getRegisteredTools } from './tools';
 import { MemoryRow, MessageRow, OpenRouterContentPart, OpenRouterMessage, ToolContext } from './types';
 
-export type ProviderKind = 'openrouter' | 'gemini' | 'groq' | 'openai' | 'workers-ai';
+export type ProviderKind = 'openrouter' | 'gemini' | 'groq' | 'openai' | 'custom' | 'workers-ai';
+
+const PRIVATE_OR_LOCAL_HOST_RE =
+  /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|0\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\.\d+\.\d+)$/i;
+
+export function validateAndNormalizeBaseUrl(
+  rawUrl: string
+): { ok: true; baseUrl: string; chatEndpoint: string } | { ok: false; error: string } {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    return { ok: false, error: 'لطفاً آدرس Base URL سرویس‌دهنده را وارد کنید.' };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'فرمت آدرس URL معتبر نیست (مثال: https://api.avalai.ir/v1).' };
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: 'برای امنیت، فقط آدرس‌های HTTPS پشتیبانی می‌شوند.' };
+  }
+
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'آدرس URL نباید شامل نام کاربری یا رمز عبور باشد.' };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    !host.includes('.') ||
+    host.startsWith('[') ||
+    host.endsWith('.local') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+    PRIVATE_OR_LOCAL_HOST_RE.test(host)
+  ) {
+    return { ok: false, error: 'دامنه واردشده معتبر یا عمومی نیست.' };
+  }
+
+  let cleanPath = parsed.pathname.replace(/\/+$/, '');
+  if (cleanPath.endsWith('/chat/completions')) {
+    cleanPath = cleanPath.slice(0, -'/chat/completions'.length);
+  } else if (cleanPath.endsWith('/models')) {
+    cleanPath = cleanPath.slice(0, -'/models'.length);
+  }
+
+  const baseUrl = `${parsed.origin}${cleanPath}`;
+  return {
+    ok: true,
+    baseUrl,
+    chatEndpoint: `${baseUrl}/chat/completions`,
+  };
+}
+
+export async function fetchCustomProviderModels(
+  rawBaseUrl: string,
+  apiKey: string
+): Promise<{ models: Array<{ id: string; label: string }>; resolvedBaseUrl: string }> {
+  const checked = validateAndNormalizeBaseUrl(rawBaseUrl);
+  if (!checked.ok) {
+    throw new Error(checked.error);
+  }
+
+  const cleanKey = (apiKey || '').trim();
+  if (!cleanKey) {
+    throw new Error('لطفاً API Key سرویس‌دهنده را وارد کنید.');
+  }
+
+  const tryUrls = [checked.baseUrl];
+  if (!checked.baseUrl.endsWith('/v1') && !checked.baseUrl.endsWith('/openai')) {
+    tryUrls.push(`${checked.baseUrl}/v1`);
+  }
+
+  let lastError = 'دریافت لیست مدل‌ها ناموفق بود.';
+  for (const candidateBase of tryUrls) {
+    const modelsUrl = `${candidateBase}/models`;
+    const res = await fetch(modelsUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${cleanKey}`,
+        Accept: 'application/json',
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const rawText = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      lastError = `پاسخ غیرمعتبر از ${modelsUrl} (کد ${res.status})`;
+      continue;
+    }
+
+    if (!res.ok) {
+      const errObj = parsed as { error?: { message?: string }; message?: string } | null;
+      lastError = errObj?.error?.message || errObj?.message || `خطای سرور سرویس‌دهنده (کد ${res.status})`;
+      if (res.status === 404) continue;
+      throw new Error(lastError);
+    }
+
+    const obj = parsed as { data?: unknown; models?: unknown } | unknown[];
+    const list = Array.isArray(obj)
+      ? obj
+      : Array.isArray(obj?.data)
+        ? obj.data
+        : Array.isArray(obj?.models)
+          ? obj.models
+          : [];
+
+    const seen = new Set<string>();
+    const models: Array<{ id: string; label: string }> = [];
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim()) {
+        const id = item.trim();
+        if (!seen.has(id)) {
+          seen.add(id);
+          models.push({ id, label: id });
+        }
+      } else if (item && typeof item === 'object') {
+        const rec = item as { id?: unknown; name?: unknown; owned_by?: unknown };
+        const id = typeof rec.id === 'string' ? rec.id.trim() : typeof rec.name === 'string' ? rec.name.trim() : '';
+        if (id && !seen.has(id)) {
+          seen.add(id);
+          const displayName =
+            typeof rec.name === 'string' && rec.name.trim() && rec.name.trim() !== id
+              ? `${rec.name.trim()} (${id})`
+              : id;
+          models.push({ id, label: displayName });
+        }
+      }
+    }
+
+    models.sort((a, b) => a.id.localeCompare(b.id));
+    if (models.length === 0) {
+      lastError = 'این آدرس لیستی از مدل‌ها برنگرداند.';
+      continue;
+    }
+
+    return { models, resolvedBaseUrl: candidateBase };
+  }
+
+  throw new Error(lastError);
+}
 
 export function detectProviderFromKey(apiKey: string): {
   provider: ProviderKind;
@@ -147,13 +294,14 @@ async function runWorkersAiFallback(params: {
 
 export async function runAgentCompletion(params: {
   apiKey?: string;
+  customBaseUrl?: string;
   model: string;
   history: MessageRow[];
   userContent: string | OpenRouterContentPart[];
   memories: MemoryRow[];
   toolCtx: ToolContext;
 }): Promise<string> {
-  const { apiKey, model, history, userContent, memories, toolCtx } = params;
+  const { apiKey, customBaseUrl, model, history, userContent, memories, toolCtx } = params;
 
   let systemPrompt =
     'You are a helpful, concise, friendly AI assistant inside Telegram. Always reply in natural Persian (Farsi) unless the user explicitly writes in another language. ' +
@@ -169,7 +317,9 @@ export async function runAgentCompletion(params: {
   }
 
   const cleanKey = (apiKey || '').trim();
-  if (!cleanKey || model.startsWith('@cf/')) {
+  const cleanCustomBase = (customBaseUrl || '').trim();
+
+  if (!cleanKey || (!cleanCustomBase && model.startsWith('@cf/'))) {
     return runWorkersAiFallback({
       model,
       systemPrompt,
@@ -179,19 +329,43 @@ export async function runAgentCompletion(params: {
     });
   }
 
-  const providerInfo = detectProviderFromKey(cleanKey);
-  if (providerInfo.provider === 'workers-ai') {
-    return runWorkersAiFallback({
-      model,
-      systemPrompt,
-      history,
-      userContent,
-      toolCtx,
-    });
+  let providerInfo: {
+    provider: ProviderKind;
+    labelFa: string;
+    endpoint: string;
+    defaultModel: string;
+  };
+
+  if (cleanCustomBase) {
+    const validated = validateAndNormalizeBaseUrl(cleanCustomBase);
+    if (!validated.ok) {
+      throw new Error(validated.error);
+    }
+    providerInfo = {
+      provider: 'custom',
+      labelFa: 'سرویس‌دهنده سوم‌شخص',
+      endpoint: validated.chatEndpoint,
+      defaultModel: model || 'gpt-4o-mini',
+    };
+  } else {
+    providerInfo = detectProviderFromKey(cleanKey);
+    if (providerInfo.provider === 'workers-ai') {
+      return runWorkersAiFallback({
+        model,
+        systemPrompt,
+        history,
+        userContent,
+        toolCtx,
+      });
+    }
   }
 
   const effectiveModel =
-    !model || model === 'openrouter/free' ? providerInfo.defaultModel : model;
+    providerInfo.provider === 'custom'
+      ? model || providerInfo.defaultModel
+      : !model || model === 'openrouter/free'
+        ? providerInfo.defaultModel
+        : model;
 
   const messages: OpenRouterMessage[] = [
     { role: 'system', content: systemPrompt },
@@ -200,6 +374,7 @@ export async function runAgentCompletion(params: {
   ];
 
   const tools = getRegisteredTools(toolCtx.env);
+  let includeTools = true;
 
   try {
     for (let step = 0; step < 5; step++) {
@@ -212,15 +387,20 @@ export async function runAgentCompletion(params: {
         headers['X-Title'] = 'Cloudflare Telegram Agent';
       }
 
+      const reqBody: Record<string, unknown> = {
+        model: effectiveModel,
+        messages,
+      };
+      if (includeTools && tools.length > 0) {
+        reqBody.tools = tools;
+        reqBody.tool_choice = 'auto';
+      }
+
       const res = await fetch(providerInfo.endpoint, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          model: effectiveModel,
-          messages,
-          tools,
-          tool_choice: 'auto',
-        }),
+        body: JSON.stringify(reqBody),
+        ...(providerInfo.provider === 'custom' ? { redirect: 'error' as RequestRedirect } : {}),
       });
 
       const rawText = await res.text();
@@ -230,7 +410,14 @@ export async function runAgentCompletion(params: {
       } catch {
         throw new Error(`${providerInfo.labelFa} پاسخ غیرمعتبر (HTTP ${res.status}) برگرداند.`);
       }
+
       if (!res.ok || data.error) {
+        // Many third-party OpenAI-compatible endpoints or models do not support tool calling; retry once without tools
+        if (includeTools && (res.status === 400 || res.status === 422) && providerInfo.provider === 'custom') {
+          includeTools = false;
+          step--;
+          continue;
+        }
         throw new Error(data.error?.message || `${providerInfo.labelFa} HTTP ${res.status}`);
       }
 
@@ -261,8 +448,8 @@ export async function runAgentCompletion(params: {
 
     return 'تعداد مراحل پردازش ابزارها به حداکثر رسید. لطفاً دوباره تلاش کنید.';
   } catch (err) {
-    // If Free Tier OpenRouter fails (e.g. OpenRouter down or missing key), fall back automatically to Cloudflare Workers AI
-    if (!toolCtx.isByok) {
+    // Show real error to admin/BYOK or when custom provider fails for admin; fall back to Workers AI for free non-admin users
+    if (!toolCtx.isByok && !toolCtx.isAdmin) {
       return runWorkersAiFallback({
         model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
         systemPrompt,

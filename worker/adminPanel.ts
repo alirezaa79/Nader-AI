@@ -136,6 +136,7 @@ const ADMIN_HTML = `<!doctype html>
     <div id="dashboard" class="hidden" style="display:flex;flex-direction:column;gap:18px;">
       <div class="tabs">
         <button class="tab active" data-tab="config">تنظیمات ربات و کلیدها</button>
+        <button class="tab" data-tab="custom">سرویس‌دهنده سوم‌شخص</button>
         <button class="tab" data-tab="users">کاربران و دیتابیس D1</button>
         <button class="tab" data-tab="content">وب‌اپ‌ها و حافظه‌ها</button>
       </div>
@@ -209,6 +210,54 @@ const ADMIN_HTML = `<!doctype html>
         <div id="webhookResult" class="msg-box hidden mono" dir="ltr"></div>
       </section>
 
+      <!-- Tab 2: Third-Party Custom Provider -->
+      <section id="tab-custom" class="card hidden">
+        <div class="card-title">اتصال به سایت‌های سوم‌شخص (OpenAI-Compatible API)</div>
+        <p class="sub">آدرس Base URL و API Key هر سایتی (مثل AvalAI، DeepSeek، Together، Groq، SiliconFlow و...) را وارد کنید، لیست مدل‌ها را مستقیم دریافت کنید و یکی را به عنوان مدل اصلی ربات انتخاب نمایید.</p>
+
+        <div id="customProviderStatus" class="msg-box">در حال بررسی وضعیت...</div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label><span>لینک Base URL سرویس‌دهنده (HTTPS)</span></label>
+            <input type="url" id="in_CUSTOM_BASE_URL" placeholder="https://api.avalai.ir/v1" dir="ltr" />
+          </div>
+
+          <div class="field">
+            <label><span>API Key سرویس‌دهنده</span><span class="status-note" id="st_CUSTOM_API_KEY"></span></label>
+            <input type="password" id="in_CUSTOM_API_KEY" placeholder="کلید API سایت (در صورت ذخیره قبلی خالی بگذارید)" dir="ltr" />
+          </div>
+        </div>
+
+        <div class="actions">
+          <button type="button" id="fetchCustomModelsBtn" class="btn btn-primary">دریافت لیست مدل‌ها از سایت</button>
+          <button type="button" id="disableCustomProviderBtn" class="btn btn-danger">غیرفعال‌سازی و بازگشت به حالت پیش‌فرض</button>
+        </div>
+
+        <div id="customModelsPanel" class="list hidden" style="padding-top:6px;">
+          <div class="grid-2">
+            <div class="field">
+              <label><span>جستجو در مدل‌های دریافت‌شده</span><span class="status-note" id="customModelsCount"></span></label>
+              <input type="text" id="in_CUSTOM_MODEL_SEARCH" placeholder="مثلاً gpt-4o یا claude یا gemini یا deepseek" dir="ltr" />
+            </div>
+
+            <div class="field">
+              <label><span>انتخاب مدل اصلی</span></label>
+              <select id="sel_CUSTOM_MODEL" dir="ltr"></select>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label><span>شناسه مدل انتخاب‌شده برای ربات (قابل ویرایش دستی)</span></label>
+          <input type="text" id="in_CUSTOM_SELECTED_MODEL" placeholder="نام دقیق مدل پس از دریافت یا به‌صورت دستی" dir="ltr" />
+        </div>
+
+        <div class="actions">
+          <button type="button" id="saveCustomProviderBtn" class="btn btn-primary">ذخیره و انتخاب به عنوان مدل اصلی ربات</button>
+        </div>
+      </section>
+
       <!-- Tab 2: Users & Stats -->
       <section id="tab-users" class="card hidden">
         <div class="card-title">آمار زنده و مدیریت کاربران دیتابیس</div>
@@ -263,7 +312,7 @@ const ADMIN_HTML = `<!doctype html>
         document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
         const target = btn.dataset.tab;
-        ['config', 'users', 'content'].forEach((name) => {
+        ['config', 'custom', 'users', 'content'].forEach((name) => {
           document.getElementById('tab-' + name).classList.toggle('hidden', name !== target);
         });
       });
@@ -364,11 +413,23 @@ const ADMIN_HTML = `<!doctype html>
       document.getElementById('st_DEFAULT_OPENROUTER_KEY').textContent = cfg.secrets.DEFAULT_OPENROUTER_KEY || 'رایگان کلادفلر';
       document.getElementById('st_TAVILY_API_KEY').textContent = cfg.secrets.TAVILY_API_KEY || 'خاموش';
       document.getElementById('st_ADMIN_ID').textContent = cfg.values.ADMIN_ID ? 'فعال' : 'تنظیم نشده';
+      document.getElementById('st_CUSTOM_API_KEY').textContent = cfg.secrets.CUSTOM_API_KEY || 'تنظیم نشده';
 
       document.getElementById('in_ADMIN_ID').value = cfg.values.ADMIN_ID || '';
       document.getElementById('in_DEFAULT_MODEL').value = cfg.values.DEFAULT_MODEL || '';
       document.getElementById('in_FREE_DAILY_LIMIT').value = cfg.values.FREE_DAILY_LIMIT || 15;
       document.getElementById('in_FREE_IMAGE_LIMIT').value = cfg.values.FREE_IMAGE_LIMIT || 3;
+      document.getElementById('in_CUSTOM_BASE_URL').value = cfg.values.CUSTOM_API_BASE_URL || '';
+      document.getElementById('in_CUSTOM_SELECTED_MODEL').value = cfg.values.DEFAULT_MODEL || '';
+
+      const customStatusEl = document.getElementById('customProviderStatus');
+      if (cfg.values.ACTIVE_PROVIDER_MODE === 'custom' && cfg.values.CUSTOM_API_BASE_URL) {
+        customStatusEl.textContent = 'وضعیت فعلی: سرویس سوم‌شخص فعال است (' + cfg.values.CUSTOM_API_BASE_URL + ') · مدل اصلی: ' + (cfg.values.DEFAULT_MODEL || '-');
+        customStatusEl.className = 'msg-box msg-ok';
+      } else {
+        customStatusEl.textContent = 'وضعیت فعلی: غیرفعال (ربات روی حالت پیش‌فرض / رایگان کلادفلر کار می‌کند)';
+        customStatusEl.className = 'msg-box';
+      }
 
       const statsGrid = document.getElementById('statsGrid');
       statsGrid.textContent = '';
@@ -574,6 +635,95 @@ const ADMIN_HTML = `<!doctype html>
         box.textContent = err.message;
         box.className = 'msg-box msg-err mono';
         box.classList.remove('hidden');
+      }
+    });
+
+    let fetchedCustomModels = [];
+
+    function renderCustomModelsSelect(query) {
+      const sel = document.getElementById('sel_CUSTOM_MODEL');
+      const countEl = document.getElementById('customModelsCount');
+      const q = (query || '').trim().toLowerCase();
+      const filtered = q
+        ? fetchedCustomModels.filter((m) => m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q))
+        : fetchedCustomModels;
+
+      sel.textContent = '';
+      filtered.forEach((m) => {
+        const opt = document.createElement('option');
+        opt.value = m.id;
+        opt.textContent = m.label;
+        sel.appendChild(opt);
+      });
+
+      countEl.textContent = filtered.length + ' از ' + fetchedCustomModels.length + ' مدل';
+      if (filtered.length > 0) {
+        const currentModel = document.getElementById('in_CUSTOM_SELECTED_MODEL').value.trim();
+        const hasCurrent = filtered.some((m) => m.id === currentModel);
+        sel.value = hasCurrent ? currentModel : filtered[0].id;
+        document.getElementById('in_CUSTOM_SELECTED_MODEL').value = sel.value;
+      }
+    }
+
+    document.getElementById('in_CUSTOM_MODEL_SEARCH').addEventListener('input', (e) => {
+      renderCustomModelsSelect(e.target.value);
+    });
+
+    document.getElementById('sel_CUSTOM_MODEL').addEventListener('change', (e) => {
+      document.getElementById('in_CUSTOM_SELECTED_MODEL').value = e.target.value;
+    });
+
+    document.getElementById('fetchCustomModelsBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('fetchCustomModelsBtn');
+      const baseUrl = document.getElementById('in_CUSTOM_BASE_URL').value.trim();
+      const apiKey = document.getElementById('in_CUSTOM_API_KEY').value.trim();
+      btn.disabled = true;
+      btn.textContent = 'در حال دریافت مدل‌ها...';
+      try {
+        const res = await api('/api/web-admin/custom-provider/models', {
+          method: 'POST',
+          body: JSON.stringify({ base_url: baseUrl, api_key: apiKey }),
+        });
+        if (res.resolvedBaseUrl) {
+          document.getElementById('in_CUSTOM_BASE_URL').value = res.resolvedBaseUrl;
+        }
+        fetchedCustomModels = Array.isArray(res.models) ? res.models : [];
+        document.getElementById('customModelsPanel').classList.remove('hidden');
+        document.getElementById('in_CUSTOM_MODEL_SEARCH').value = '';
+        renderCustomModelsSelect('');
+        showNotice(fetchedCustomModels.length + ' مدل با موفقیت از سرویس‌دهنده دریافت شد. مدل دلخواه را انتخاب و ذخیره کنید.', false);
+      } catch (err) {
+        showNotice(err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'دریافت لیست مدل‌ها از سایت';
+      }
+    });
+
+    document.getElementById('saveCustomProviderBtn').addEventListener('click', async () => {
+      const baseUrl = document.getElementById('in_CUSTOM_BASE_URL').value.trim();
+      const apiKey = document.getElementById('in_CUSTOM_API_KEY').value.trim();
+      const model = document.getElementById('in_CUSTOM_SELECTED_MODEL').value.trim();
+      try {
+        await api('/api/web-admin/custom-provider/save', {
+          method: 'POST',
+          body: JSON.stringify({ base_url: baseUrl, api_key: apiKey, model }),
+        });
+        document.getElementById('in_CUSTOM_API_KEY').value = '';
+        showNotice('سرویس سوم‌شخص و مدل اصلی (' + model + ') با موفقیت در دیتابیس D1 فعال شد!', false);
+        await loadDashboard();
+      } catch (err) {
+        showNotice(err.message, true);
+      }
+    });
+
+    document.getElementById('disableCustomProviderBtn').addEventListener('click', async () => {
+      try {
+        await api('/api/web-admin/custom-provider/disable', { method: 'POST' });
+        showNotice('سرویس سوم‌شخص غیرفعال شد و ربات به حالت پیش‌فرض بازگشت.', false);
+        await loadDashboard();
+      } catch (err) {
+        showNotice(err.message, true);
       }
     });
 
