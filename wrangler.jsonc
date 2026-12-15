@@ -7,7 +7,7 @@
     {
       "binding": "DB",
       "database_name": "telegram_agent_db",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+      "database_id": "df3edc98-1615-4af0-9295-2098907035ec"
     }
   ],
   "ai": {
