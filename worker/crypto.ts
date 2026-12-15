@@ -72,8 +72,8 @@ export async function verifyTelegramInitData(
   initData: string,
   botToken: string
 ): Promise<{ valid: boolean; userId: number | null; reason?: string }> {
-  const cleanInit = initData.trim();
-  const cleanToken = botToken.trim();
+  const cleanInit = (initData || '').trim();
+  const cleanToken = (botToken || '').trim();
   if (!cleanInit) return { valid: false, userId: null, reason: 'missing_init_data' };
   if (!cleanToken) return { valid: false, userId: null, reason: 'missing_bot_token' };
 
@@ -130,7 +130,7 @@ export async function createPanelToken(
   const payload = `${chatId}.${exp}`;
   const key = await crypto.subtle.importKey(
     'raw',
-    encoder.encode(secret.trim()),
+    encoder.encode((secret || 'panel').trim()),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign']
@@ -143,8 +143,8 @@ export async function verifyPanelToken(
   token: string,
   secret: string
 ): Promise<{ valid: boolean; userId: number | null }> {
-  const cleanToken = token.trim();
-  const cleanSecret = secret.trim();
+  const cleanToken = (token || '').trim();
+  const cleanSecret = (secret || '').trim();
   if (!cleanToken || !cleanSecret) return { valid: false, userId: null };
 
   const parts = cleanToken.split('.');

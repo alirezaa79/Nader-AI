@@ -213,8 +213,14 @@ const PANEL_HTML = `<!doctype html>
       if (initData) headers['X-Telegram-Init-Data'] = initData;
       if (panelToken) headers['X-Panel-Token'] = panelToken;
       const res = await fetch(path, { ...options, headers });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'خطا در ارتباط با سرور');
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error('پاسخ غیرمعتبر از سرور (کد ' + res.status + ') — لطفاً تنظیمات ورکر و دیتابیس D1 را بررسی کنید.');
+      }
+      if (!res.ok) throw new Error(data.error || ('خطای سرور (کد ' + res.status + ')'));
       return data;
     }
     document.querySelectorAll('.tab').forEach((btn) => {
@@ -322,9 +328,22 @@ const PANEL_HTML = `<!doctype html>
       document.getElementById('adminDefaultModel').value = stats.defaultModel;
     }
     async function refreshAll() {
-      const [me, modelsRes, appsRes, memRes] = await Promise.all([api('/api/me'), api('/api/models'), api('/api/apps'), api('/api/memories')]);
-      state.me = me; state.models = modelsRes.models || []; state.apps = appsRes.apps || []; state.memories = memRes.memories || [];
-      renderOverview(); renderModels(); renderApps(); renderMemories(); await loadAdminStats();
+      const me = await api('/api/me');
+      state.me = me;
+      renderOverview();
+
+      const [modelsRes, appsRes, memRes] = await Promise.all([
+        api('/api/models').catch(() => ({ models: [] })),
+        api('/api/apps').catch(() => ({ apps: [] })),
+        api('/api/memories').catch(() => ({ memories: [] })),
+      ]);
+      state.models = modelsRes.models || [];
+      state.apps = appsRes.apps || [];
+      state.memories = memRes.memories || [];
+      renderModels();
+      renderApps();
+      renderMemories();
+      await loadAdminStats().catch(() => undefined);
     }
     document.getElementById('modelSearch').addEventListener('input', renderModels);
     document.getElementById('saveKeyBtn').addEventListener('click', async () => {
@@ -356,7 +375,10 @@ const PANEL_HTML = `<!doctype html>
       await api('/api/admin/ban', { method: 'POST', body: JSON.stringify({ chat_id: chatId, is_banned: false }) });
       showToast('مسدودیت کاربر رفع شد');
     });
-    refreshAll().catch((e) => showToast(e.message));
+    refreshAll().catch((e) => {
+      document.getElementById('userSubtitle').textContent = e.message;
+      showToast(e.message);
+    });
   </script>
 </body>
 </html>`;

@@ -91,7 +91,10 @@ async function handleCommand(
 
   switch (command) {
     case '/start': {
-      const panelToken = await createPanelToken(chatId, `${env.BOT_TOKEN}:${env.ENCRYPTION_SECRET || 'panel'}`);
+      const panelToken = await createPanelToken(
+        chatId,
+        `${(env.BOT_TOKEN || '').trim()}:${(env.ENCRYPTION_SECRET || 'panel').trim()}`
+      );
       await sendMessage(
         env.BOT_TOKEN,
         chatId,
@@ -291,7 +294,10 @@ async function handleCommand(
     }
 
     case '/panel': {
-      const panelToken = await createPanelToken(chatId, `${env.BOT_TOKEN}:${env.ENCRYPTION_SECRET || 'panel'}`);
+      const panelToken = await createPanelToken(
+        chatId,
+        `${(env.BOT_TOKEN || '').trim()}:${(env.ENCRYPTION_SECRET || 'panel').trim()}`
+      );
       await sendMessage(
         env.BOT_TOKEN,
         chatId,
@@ -479,34 +485,49 @@ async function processUpdate(update: TelegramUpdate, env: Env, workerOrigin: str
 let modelsCache: { fetchedAt: number; data: Array<{ id: string; name?: string }> } | null = null;
 
 async function handleApiRequest(request: Request, url: URL, env: Env): Promise<Response> {
-  const initData = request.headers.get('X-Telegram-Init-Data') || '';
-  const panelToken = request.headers.get('X-Panel-Token') || '';
-
-  let userId: number | null = null;
-  if (initData) {
-    const verified = await verifyTelegramInitData(initData, env.BOT_TOKEN);
-    if (verified.valid && verified.userId) {
-      userId = verified.userId;
+  try {
+    if (!env.DB) {
+      return Response.json(
+        { error: 'دیتابیس D1 با نام DB به این ورکر متصل نیست. در تنظیمات کلادفلر بخش Bindings را بررسی کنید.' },
+        { status: 500 }
+      );
     }
-  }
-
-  if (!userId && panelToken) {
-    const tokenRes = await verifyPanelToken(panelToken, `${env.BOT_TOKEN}:${env.ENCRYPTION_SECRET || 'panel'}`);
-    if (tokenRes.valid && tokenRes.userId) {
-      userId = tokenRes.userId;
+    if (!env.BOT_TOKEN) {
+      return Response.json(
+        { error: 'متغیر BOT_TOKEN در بخش Secrets ورکر تنظیم نشده است.' },
+        { status: 500 }
+      );
     }
-  }
 
-  if (!userId) {
-    return Response.json(
-      { error: 'احراز هویت تلگرام نامعتبر است. لطفاً پنل را از طریق دستور /panel داخل ربات باز کنید.' },
-      { status: 401 }
-    );
-  }
+    const initData = request.headers.get('X-Telegram-Init-Data') || '';
+    const panelToken = request.headers.get('X-Panel-Token') || '';
+    const panelSecret = `${(env.BOT_TOKEN || '').trim()}:${(env.ENCRYPTION_SECRET || 'panel').trim()}`;
 
-  const chatId = userId;
-  const admin = isAdminUser(chatId, env);
-  const user = await getOrCreateUser(env.DB, chatId);
+    let userId: number | null = null;
+    if (initData) {
+      const verified = await verifyTelegramInitData(initData, env.BOT_TOKEN);
+      if (verified.valid && verified.userId) {
+        userId = verified.userId;
+      }
+    }
+
+    if (!userId && panelToken) {
+      const tokenRes = await verifyPanelToken(panelToken, panelSecret);
+      if (tokenRes.valid && tokenRes.userId) {
+        userId = tokenRes.userId;
+      }
+    }
+
+    if (!userId) {
+      return Response.json(
+        { error: 'احراز هویت تلگرام نامعتبر است. لطفاً پنل را از طریق دستور /panel داخل ربات باز کنید.' },
+        { status: 401 }
+      );
+    }
+
+    const chatId = userId;
+    const admin = isAdminUser(chatId, env);
+    const user = await getOrCreateUser(env.DB, chatId);
 
   if (url.pathname === '/api/me' && request.method === 'GET') {
     let keyMasked: string | null = null;
@@ -626,7 +647,11 @@ async function handleApiRequest(request: Request, url: URL, env: Env): Promise<R
     }
   }
 
-  return Response.json({ error: 'Not Found' }, { status: 404 });
+    return Response.json({ error: 'Not Found' }, { status: 404 });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'خطای داخلی سرور';
+    return Response.json({ error: `خطای سرور: ${message}` }, { status: 500 });
+  }
 }
 
 export default {
@@ -648,9 +673,12 @@ export default {
       });
     }
 
-    if (request.method === 'GET' && url.pathname === '/panel') {
+    if (request.method === 'GET' && (url.pathname === '/panel' || url.pathname === '/panel/')) {
       return new Response(renderMiniAppHtml(), {
-        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+        },
       });
     }
 

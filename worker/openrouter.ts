@@ -223,7 +223,13 @@ export async function runAgentCompletion(params: {
         }),
       });
 
-      const data = (await res.json()) as OpenAICompatResponse;
+      const rawText = await res.text();
+      let data: OpenAICompatResponse;
+      try {
+        data = JSON.parse(rawText) as OpenAICompatResponse;
+      } catch {
+        throw new Error(`${providerInfo.labelFa} پاسخ غیرمعتبر (HTTP ${res.status}) برگرداند.`);
+      }
       if (!res.ok || data.error) {
         throw new Error(data.error?.message || `${providerInfo.labelFa} HTTP ${res.status}`);
       }
